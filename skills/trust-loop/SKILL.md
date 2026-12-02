@@ -15,10 +15,7 @@ Load this skill when a project has `.dev-trust/trust.yaml` and you build, fix, o
 
 The loop runs until the task has verified local evidence; publish a pull request only when separately authorized. Do not ask the user about anything the loop can resolve. Every block that `dev-trust` prints says what is wrong and gives the exact command to run next: do that, then check again.
 
-Stop and report to the user only when:
-
-- a message says `needs your decision` (a skill or a skill merge still failed after its last iteration), or
-- `trust eval` says it was paused by the usage limit: say so, and rerun the same command once the limit resets.
+Stop and report to the user only on a condition in [Stop Conditions](#stop-conditions). That list is the only one: `trust-feedback-loop` and every other trust skill use it too.
 
 The project `mode` in `.dev-trust/trust.yaml` decides how you build. `new`: follow the agent-optimized profile, every base rule applies. `legacy`: follow the architecture the project already has (its folders, layers and patterns), not the base style; base rules apply only when `guardrails.enable` lists them. Never change the mode to escape a rule.
 
@@ -40,9 +37,14 @@ Never make a block go away by weakening the guard: do not disable a rule, raise 
    | `e2e-test-changed` | if the edit is required by a spec, add the entry to `.dev-trust/test-changes.yaml` naming that spec; otherwise restore the test |
    | `stub-contract-drift` | fix the recording so it matches the OpenAPI contract, or fix the contract when the service really changed |
    | `skill-unproven` | run the `dev-trust eval` command the message gives, then commit the skill and `.dev-trust/evals/<skill>.json` |
+   | `secret`, `credential-file` | remove the secret or the file, read it from the environment, and tell the user to rotate it |
+   | `architecture-missing`, `architecture-violation` | follow `trust-architecture` |
+   | `project-mode`, `feature-roots-required`, `file-too-long`, `generic-folder`, `feature-without-test`, `feature-without-driver` | fix the code or the map as the message says; `feature-without-driver` is fixed with `trust-feedback-loop` |
 
-4. When `trust check` is clean, prove the feature with `trust-feedback-loop`: `dev-trust env up --cwd <project-root> --feature <name>`, `dev-trust run --cwd <project-root> --feature <name> --changed`, and fix the code until every driver it runs passes. `--changed` runs only the drivers the feature map links to what you touched. Every `S#` of the features you touched needs a passing test case named with it (`S3: ...`), or the stop hook sends you back. The proof opens the real application. A page drawn for the test is not the proof.
-5. Run `dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"`. Each missing part it lists is another block: fix it and rerun. A playwright or android driver leaves a video and a screenshot of the real screen; a text log is not evidence. On Cursor, the stop hook sends you back until that recording exists for the current tree. Do not skip `trust-feedback-loop` or `trust-feature-map`. A missing feature map fails `trust check`.
+4. When `trust check` is clean, prove the feature with `trust-feedback-loop`: `dev-trust env up --cwd <project-root> --feature <name>` when `trust.yaml` has an `environment`, then `dev-trust run --cwd <project-root> --feature <name> --changed`, and fix the code until every driver it runs passes. `--changed` runs only the drivers the feature map links to what you touched. Every `S#` of the features you touched needs a passing test case named with it (`S3: ...`), or the stop hook sends you back. The proof opens the real application. A page drawn for the test is not the proof.
+5. Run `dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"` on a clean, committed tree (see [Choosing the Arguments](#choosing-the-arguments)). Each missing part it lists is another block: fix it and rerun. A driver with screens (`playwright`, `android`, or `command` with `ui: true`) must leave both a video and a screenshot of the real screen; a text log is not evidence. Videos must decode with `ffprobe` (FFmpeg on `PATH`) and screenshots must decode as images; a missing `ffprobe` blocks the proof, and installing it needs the user's approval. Do not skip `trust-feedback-loop` or `trust-feature-map`. A missing feature map fails `trust check`.
+
+   The stop hook checks the same bar on every runtime: after `trust check` passes, it requires a passing run and evidence for the current clean commit, with both video and screenshot for screen drivers, and records the verdict (`passed`, `blocked` or `paused`) in `delivery.json` under the git directory's `dev-trust/` folder. Claude Code and Codex block the stop. On Cursor the hook cannot block: when your turn completes, it sends the gap back as the next message (the `stop` entry in Cursor's `hooks.json`), and the always-on rule `dev-trust.mdc` plus a `sessionStart` hook state the same bar. Treat that message as a block and keep going.
 6. Commit the feature branch when the task authorizes commits. Push and open a pull request only with separate authorization for publishing; then run `dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"`. Never merge: merging is the user's step.
 
 ## When the Loop Was Wrong
@@ -51,14 +53,53 @@ A proof that was not the real screen, or a text log used as evidence, means this
 
 ## When a Run Finds a Bug
 
-A driver that fails on your branch found a bug, and the bug is a lesson for the next task. Evidence and delivery stay blocked until, after the failing commit, you commit a test that reproduces the bug and a skill so it does not happen again, and a later run passes. Only a failure the driver marks `environment` (no device, an emulator that did not boot) needs just a rerun; dev-trust decides that, not you. Write the lesson as a skill, and add its folder and the task that reproduces the bug to `skill_evals` in `.dev-trust/trust.yaml`. Then run `dev-trust eval`; inside Codex, select the Codex agent explicitly if the session does not auto-select it. Inside Cursor the exam runs cursor-agent; inside Codex it runs codex exec; inside Claude Code it runs claude headless. If the new skill does the same job as an existing one, the eval merges it into that skill and proves the merge on both tasks. You do not choose.
+A driver that fails on your branch found a bug, and the bug is a lesson for the next task. Evidence and delivery stay blocked until, after the failing commit, you commit a test that reproduces the bug and a skill so it does not happen again, and a later run passes. Only a failure the driver marks `environment` (no device, an emulator that did not boot) needs just a rerun; dev-trust decides that, not you. Write the lesson as a skill, and add its folder and the task that reproduces the bug to `skill_evals` in `.dev-trust/trust.yaml`. Then run `dev-trust eval`; inside Codex, pass `--agent codex` if the session does not auto-select it. Inside Cursor the exam runs cursor-agent; inside Codex it runs codex exec; inside Claude Code it runs claude headless. If the new skill does the same job as an existing one, the eval merges it into that skill and proves the merge on both tasks. You do not choose.
+
+## Stop Conditions
+
+This is the one list of reasons to stop and ask the user (S0). Anything else is a block you fix and recheck.
+
+1. A line says `needs your decision`: a skill, or a merge of two skills, still failed after its last `trust eval` iteration.
+2. `trust eval` says it was paused by the usage limit: say so, and rerun the same command once the limit resets.
+3. The spec itself is wrong, or two specs contradict each other. Never change the expectation to make a test pass.
+4. You need to install something (an SDK, emulator, browser, package manager, `ffprobe`): say what and why, and wait for approval.
+5. A spec no driver can prove (for example a docs-only `S#`). Only an entry already in `.dev-trust/unproven-specs.yaml` on the base revision justifies it; one you add is `guardrails-weakened`, so the user decides.
+6. A driver failure marked `environment` (no device, an emulator that did not boot) comes back after a rerun and you cannot fix the environment.
+7. The stop hook let you stop after sending back the same unchanged failure 3 times: report that failure and what you tried. Its silence never means delivered.
+8. The task is delivered locally and publishing (push, pull request) is not authorized: report the evidence path and stop. Never merge.
+
+## Choosing the Arguments
+
+- `--feature <name>`: the name of the run and its Docker environment, lowercase letters, digits and dashes. Use the feature-map feature the task changes, and the same name for `env up`, `run`, `evidence`, `pr` and `env down`. A `--changed` run already covers every driver the change affects, so one name per task is enough. Every name with a passing run on the current commit also needs its evidence.
+- `--spec <spec-file>`: the project-relative ODD document of the task. Every line that starts with `-`, `*` or `#` followed by `S<n>` is a spec, and every one of them must be proven by a passing case in a driver the feature map links to `<spec-file>#S<n>`, or justified in `.dev-trust/unproven-specs.yaml`.
+- `--risk "<summary>"`: required. `Risk: none`, or the high-risk items this change touches (data, security, contracts others consume, concurrency, delivery or environment, no test would catch a regression).
+
+`.dev-trust/unproven-specs.yaml` (unknown fields are rejected; an entry needs both fields):
+
+```yaml
+version: 1
+specs:
+  - spec: odd/tasks/guests.md#S7   # <file>#S<n>
+    reason: docs-only; no screen or route to drive
+```
+
+## Machine-Readable Output
+
+| Command | JSON |
+|---------|------|
+| `dev-trust check --cwd <project-root> --json` | `dev-trust.check/v1`: `violations[]` with `path`, `line`, `rule`, `message` |
+| `dev-trust run --cwd <project-root> --feature <name> --json` | `dev-trust.run/v1`: the run report |
+| `dev-trust kit list --cwd <project-root> --json` | `dev-trust.kits/v1`: the kits and which fit |
+
+Other commands print text; read the lines they print.
 
 ## Commands
 
 ```bash
-dev-trust check --cwd <project-root>
-dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file>
-dev-trust run --cwd <project-root> --feature <name> --changed
+dev-trust check --cwd <project-root> [--json]
+dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> [--agent claude-code|codex|cursor]
+dev-trust env up|down --cwd <project-root> --feature <name>
+dev-trust run --cwd <project-root> --feature <name> --changed [--json]
 dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"
 dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"
 ```

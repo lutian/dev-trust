@@ -11,6 +11,8 @@ metadata:
 
 Load this skill when a project has `.dev-trust/trust.yaml` and you build, fix, or verify a feature.
 
+This skill runs inside `trust-loop`. Its [Stop Conditions](../trust-loop/SKILL.md#stop-conditions) are the only reasons to stop and ask the user here too, and its [Choosing the Arguments](../trust-loop/SKILL.md#choosing-the-arguments) says which `--feature`, `--spec` and `--risk` to pass. Everything else is a block you fix and rerun.
+
 Run the app and use it the way a person would. Open it, navigate, click, fill forms, and check that the result is what the spec expects. Then leave that walk-through behind as a committed E2E test, with evidence. Expected behavior comes from the ODD `S#` specs, never from what the app currently does.
 
 ## Critical Rules
@@ -21,9 +23,9 @@ Run the app and use it the way a person would. Open it, navigate, click, fill fo
 | Name the case with its `S#` | Every test case names the `S#` it proves, such as `S3: guest confirms RSVP` or `[S3] guest confirms RSVP`, and asserts exactly what that spec states. Write one case per acceptance criterion. A spec is proven only by a passing case that names it, in a driver the feature map links to it; a driver that passed without such a case proves nothing, and a skipped case proves nothing. |
 | See it fail | When a test proves a fix, watch it fail on the unfixed code first. A test that never failed proves nothing. |
 | Never weaken a test to pass | Never edit or delete an existing E2E test just to get green. A change that a spec requires needs an entry in `.dev-trust/test-changes.yaml` (`path`, `spec: file#S<n>`, `reason`). `trust check` blocks the change without one. |
-| Ask before installing | Never install an SDK, emulator, browser, or package manager without the user's approval. Say what you need and why. |
+| Ask before installing | Never install an SDK, emulator, browser, package manager, or `ffprobe` without the user's approval (stop condition 4 in `trust-loop`). Say what you need and why. |
 | Reuse before building | Look for a stack kit before you scaffold a test base. Save the base as a kit once it works. |
-| Evidence or it did not happen | Every driver leaves a log. Screen-based features also leave both a video and screenshots, and `trust run` stores them. |
+| Evidence or it did not happen | Every driver leaves a log. Screen-based features also leave both a video and screenshots, and `trust run` stores them. `trust evidence` decodes every video with `ffprobe` (FFmpeg on `PATH`) and every screenshot as an image; an undecodable file or a missing `ffprobe` blocks the proof. |
 | Real screen | The flow opens the real application and uses its real screens. A web app uses the `playwright` driver. An Android app uses the `android` driver, or the project's Kotlin or Maestro runner through `command` when that is how the real app is driven. A page, HTML file, or component drawn for the test is not the flow. Stub only the other systems the screen calls, in Docker, so the real screen opens with the right data. |
 | Read the map | Before clicking, read the feature map. `where` and `usage` name the real control. If `feature_map` is missing, create the map from the code with `trust-feature-map` before writing the flow. `trust check` fails until that map exists. |
 
@@ -33,10 +35,10 @@ Run the app and use it the way a person would. Open it, navigate, click, fill fo
 2. **Reuse a kit.** Run `dev-trust kit list --cwd <project-root>`.
    - If a kit fits, run `dev-trust kit apply <stack> --cwd <project-root>`, run the `setup:` commands it prints (they install things, so ask first), and add the driver entry it prints under `drivers:`, with its paths adapted to the project.
    - If none fits, scaffold the smallest test base that drives the real application (next section). The base never replaces the application's screens with a page drawn for the test.
-3. **Write the flow for the spec.** Write one test case per acceptance criterion. Name each case with the `S#` it proves and the behavior (`S3: guest confirms RSVP`; an `http` step's `name` is its case), and assert exactly the values the `S#` states. A driver whose report ran no case fails. Never add a spec to `.dev-trust/unproven-specs.yaml` to skip its proof: `trust check` reports a new entry as `guardrails-weakened`.
+3. **Write the flow for the spec.** Write one test case per acceptance criterion. Name each case with the `S#` it proves and the behavior (`S3: guest confirms RSVP`; an `http` step's `name` is its case), and assert exactly the values the `S#` states. Test names such as `S3: ...`, `[S3] ...`, `S3 S4 ...` or `test_S3_guest_confirms` all name `S3`. A driver whose report ran no case fails. Never add a spec to `.dev-trust/unproven-specs.yaml` to skip its proof: `trust check` reports a new entry as `guardrails-weakened`. That file (`version: 1`, then `specs:` entries with `spec: <file>#S<n>` and `reason:`) holds only specs no driver can prove, and only the user adds one (stop condition 5 in `trust-loop`).
 4. **Bring the environment up.** If the app runs with Docker Compose and `trust.yaml` has no `environment`, add one: `environment: {compose: <compose file>, ports: [<VAR>...]}`. The compose file must publish each host port from its variable, as in `"${TRUST_API_PORT:-8000}:8000"`. Each variable gets a free port, and drivers see it too (`${TRUST_API_PORT}` in an `http` flow). If the app needs other services, declare them under `environment.dependencies`. Run data stores (Postgres, Redis, queues) real, from a pinned `image` with seed data in `mounts`. Stub HTTP services owned elsewhere from their `openapi` contract, or from `recordings` (WireMock mappings) when a fixed answer matters; set `openapi` next to `recordings` so `trust check` blocks any recording the contract does not allow. Anything the change touches runs real. Then run `dev-trust env up --cwd <project-root> --feature <name>`.
-5. **Run it:** `dev-trust run --cwd <project-root> --feature <name> --changed` runs the drivers of the features you touched (without `--changed`, every driver). Read the failing driver's log and evidence under the printed artifacts folder before changing anything.
-6. **Iterate.** Fix the product code, never the expectation, and rerun until every driver passes. When the app runs in the environment, rebuild it after each fix with `trust env down` then `trust env up`. That also drops state the app keeps in memory between runs. If the spec itself is wrong, stop and ask the user.
+5. **Run it:** `dev-trust run --cwd <project-root> --feature <name> --changed` runs the drivers of the features you touched (without `--changed`, every driver). Add `--json` for the `dev-trust.run/v1` report. Read the failing driver's log and evidence under the printed artifacts folder before changing anything.
+6. **Iterate.** Fix the product code, never the expectation, and rerun until every driver passes. When the app runs in the environment, rebuild it after each fix with `trust env down` then `trust env up`. That also drops state the app keeps in memory between runs. If the spec itself is wrong, that is stop condition 3 in `trust-loop`.
 7. **Save the base** the first time a stack works in a project that had no kit: `dev-trust kit save <stack> --cwd <project-root> --driver <name> --detect <marker>... --file <glob>... [--requires <tool>]... [--setup <command>]...`. Include what makes the base reusable in another project: runner configs, helpers, and one test to copy from. Never include product code or secrets.
 8. **Finish.** Run `dev-trust env down --cwd <project-root> --feature <name>` and `dev-trust check --cwd <project-root>`. Commit the test together with its `trust.yaml` changes. When the test proves a fix, commit the test before the fix, so the history shows it failing first.
 
@@ -127,10 +129,10 @@ Anything you checked by hand while exploring becomes a committed E2E test in the
 ## Commands
 
 ```bash
-dev-trust kit list --cwd <project-root>
+dev-trust kit list --cwd <project-root> [--json]
 dev-trust kit apply <stack> --cwd <project-root>
 dev-trust env up|down --cwd <project-root> --feature <name>
 dev-trust run --cwd <project-root> --feature <name> [--changed] [--json]
 dev-trust kit save <stack> --cwd <project-root> --driver <name> --detect <file>... --file <glob>...
-dev-trust check --cwd <project-root>
+dev-trust check --cwd <project-root> [--json]
 ```
