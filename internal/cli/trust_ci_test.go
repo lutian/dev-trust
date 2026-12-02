@@ -55,8 +55,8 @@ func TestRunTrustCIInitWritesAWorkflowThatRunsTheDriversAndUploadsEvidence(t *te
 		t.Fatalf("output = %s", out)
 	}
 	w := parseWorkflow(t, content)
-	if _, ok := w.On["pull_request"]; !ok {
-		t.Fatalf("on = %v, want pull_request", w.On)
+	if _, ok := w.On["pull_request_target"]; !ok {
+		t.Fatalf("on = %v, want pull_request_target", w.On)
 	}
 	for _, want := range []string{
 		"git clone --depth 1 --branch \"$DEV_TRUST_REF\" \"$DEV_TRUST_REPO\"",
@@ -289,6 +289,44 @@ func TestRunTrustCIInitSizesTheJobTimeoutFromTheDrivers(t *testing.T) {
 		}
 		if got := w.Jobs["trust"].Timeout; got != want {
 			t.Fatalf("config %q: timeout-minutes = %d, want %d", config, got, want)
+		}
+	}
+}
+
+// The gate's definition comes from the base branch, so a pull request cannot
+// edit the gate that judges it; the PR's code runs with a read-only token,
+// no shared cache, no stored credentials, and never from a fork.
+func TestRunTrustCIInitRunsTheGateFromTheBaseBranch(t *testing.T) {
+	root := newTrustEnvProject(t, "drivers:\n  - name: items\n    kind: http\n    flow: api/.trust/items.yaml\n")
+
+	out, content, err := runCI(t, root)
+	if err != nil {
+		t.Fatalf("err = %v, output %s", err, out)
+	}
+
+	w := parseWorkflow(t, content)
+	if _, ok := w.On["pull_request"]; ok {
+		t.Fatalf("on = %v: a pull_request trigger runs the PR's own copy of the gate", w.On)
+	}
+	for _, want := range []string{
+		"pull_request_target:",
+		"  contents: read",
+		"if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository",
+		"ref: ${{ github.event.pull_request.head.sha || github.sha }}",
+		"persist-credentials: false",
+		"cache: false",
+	} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("workflow is missing %q:\n%s", want, content)
+		}
+	}
+	for _, want := range []string{
+		"the gate runs from the copy of .github/workflows/dev-trust.yml on the base branch",
+		"Require status checks to pass",
+		"'trust'",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output does not explain how to protect the gate (%q):\n%s", want, out)
 		}
 	}
 }

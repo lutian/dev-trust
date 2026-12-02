@@ -85,9 +85,13 @@ COMMANDS
             the project has and prints the driver entry to add
   ci        Write .github/workflows/dev-trust.yml: on every pull request it
             builds dev-trust from --dev-trust-repo at --dev-trust-ref (default
-            upstream main), sets up what the drivers need, checks the
+            https://github.com/lutian/dev-trust at main), sets up what the drivers need, checks the
             guardrails against the base, runs the drivers in the feature
-            environment ci, and uploads the evidence as an artifact
+            environment ci, checks the delivery with gate, and uploads the
+            evidence as an artifact. It runs as pull_request_target, so the
+            gate comes from the base branch's copy of the workflow: a pull
+            request cannot edit the gate that judges it (read-only token, no
+            stored credentials, no cache, forks skipped)
   evidence  Build the PR evidence package from the latest run of --feature:
             a checklist of every S# in --spec (proven by a passing driver the
             feature map links to it, or justified in
