@@ -30,6 +30,16 @@ func runTrustVerify(args []string, stdout io.Writer) error {
 	if cwd == "" {
 		return usageError(trustVerifyUsage, args)
 	}
+	if asJSON {
+		return trustJSONOnFailure(stdout, "dev-trust.delivery/v1", func(stdout io.Writer) error {
+			return verifyTrustDelivery(cwd, true, stdout)
+		})
+	}
+	return verifyTrustDelivery(cwd, false, stdout)
+}
+
+// verifyTrustDelivery evaluates, persists and prints the delivery verdict.
+func verifyTrustDelivery(cwd string, asJSON bool, stdout io.Writer) error {
 	root, err := trustProjectRoot(cwd)
 	if err != nil {
 		return err

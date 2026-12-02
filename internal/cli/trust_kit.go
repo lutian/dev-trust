@@ -68,6 +68,16 @@ func runTrustKitList(args []string, stdout io.Writer) error {
 			return usageError(trustKitUsage, append([]string{"kit", "list"}, args...))
 		}
 	}
+	if asJSON {
+		return trustJSONOnFailure(stdout, "dev-trust.kits/v1", func(stdout io.Writer) error {
+			return listTrustKits(cwd, true, stdout)
+		})
+	}
+	return listTrustKits(cwd, false, stdout)
+}
+
+// listTrustKits prints the kits in the store and whether each fits cwd.
+func listTrustKits(cwd string, asJSON bool, stdout io.Writer) error {
 	var root string
 	if cwd != "" {
 		var err error
@@ -167,6 +177,9 @@ func runTrustKitSave(args []string, stdout io.Writer) error {
 	}
 	if cwd == "" || req.Driver == "" {
 		return usageError(trustKitUsage, append([]string{"kit", "save"}, args...))
+	}
+	if !trust.ValidFeatureName(req.Stack) {
+		return fmt.Errorf("trust kit: stack %q must use lowercase letters, digits and dashes, such as angular or react-native; rerun 'dev-trust kit save <stack> %s'", req.Stack, shellWords(args[1:]))
 	}
 	root, err := trustProjectRoot(cwd)
 	if err != nil {

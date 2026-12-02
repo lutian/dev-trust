@@ -66,8 +66,12 @@ type Violation struct {
 	Rule    string `json:"rule"`
 	Message string `json:"message"`
 	// Outcome is paused or needs_decision when an agent cannot fix the
-	// violation itself; empty when it can.
+	// violation itself, accepted when a reviewer approved it; empty when an
+	// agent can fix it.
 	Outcome string `json:"outcome,omitempty"`
+	// ApprovedBy is the login of the reviewer whose approved review accepted
+	// the violation.
+	ApprovedBy string `json:"approved_by,omitempty"`
 	// Actionable is true when an agent can fix the violation itself.
 	Actionable bool `json:"actionable"`
 	// Next is the exact command that fixes or rechecks the violation.

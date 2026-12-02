@@ -15,6 +15,10 @@ func annotateTrustViolations(root, baseRef string, violations []trust.Violation)
 	for i := range violations {
 		v := &violations[i]
 		v.Actionable = v.Outcome == ""
+		if v.Outcome == trust.OutcomeAccepted {
+			// A reviewer accepted it: nothing to fix or rerun.
+			continue
+		}
 		if command := firstQuotedCommand(v.Message); command != "" {
 			v.Next = command
 			continue

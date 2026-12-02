@@ -114,3 +114,26 @@ func writeTrustJSONFailure(stdout io.Writer, schema string, err error, missing [
 	_ = writeTrustJSON(stdout, trustJSONFailure{Schema: schema, Outcome: errorOutcome(err), Error: err.Error(), Missing: missing})
 	return err
 }
+
+// trustWriteTracker records whether anything reached stdout.
+type trustWriteTracker struct {
+	w     io.Writer
+	wrote bool
+}
+
+func (t *trustWriteTracker) Write(p []byte) (int, error) {
+	t.wrote = t.wrote || len(p) > 0
+	return t.w.Write(p)
+}
+
+// trustJSONOnFailure runs a --json command and, when it fails before
+// printing its report, prints the failure as schema, so the caller always
+// reads one JSON object. The error, and so the exit code, is unchanged.
+func trustJSONOnFailure(stdout io.Writer, schema string, run func(io.Writer) error) error {
+	tracker := &trustWriteTracker{w: stdout}
+	err := run(tracker)
+	if err != nil && !tracker.wrote {
+		return writeTrustJSONFailure(stdout, schema, err, nil)
+	}
+	return err
+}

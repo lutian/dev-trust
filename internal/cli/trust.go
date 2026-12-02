@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/lutian/dev-trust/internal/trust"
@@ -22,7 +23,8 @@ USAGE
   dev-trust <on|off> --cwd <project-root>
   dev-trust init --cwd <project-root>
   dev-trust status --cwd <project-root>
-  dev-trust check --cwd <project-root> [--base-ref <ref>] [--json]
+  dev-trust check --cwd <project-root> [--base-ref <ref>]
+                 [--approved-by <login>] [--json]
   dev-trust baseline --cwd <project-root> --tighten
   dev-trust hooks <install|uninstall> --cwd <project-root>
   dev-trust pre-push --cwd <project-root> [--remote <name>]
@@ -39,6 +41,8 @@ USAGE
   dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file>
                     [--risk <summary>] [--base-ref <ref>] [--json]
   dev-trust verify --cwd <project-root> [--json]
+  dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>]
+                [--approved-by <login>]
   dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file>
               --risk <summary> [--base <branch>] [--title <title>]
               [--base-ref <ref>] [--json]
@@ -67,7 +71,11 @@ COMMANDS
             guardrails, a stale feature map, or an existing E2E test edited or
             deleted without a new entry in .dev-trust/test-changes.yaml,
             relative to the base revision, or a recorded stub response its
-            OpenAPI contract does not allow
+            OpenAPI contract does not allow. With --approved-by, weakened
+            guardrails (a disabled rule, a changed architecture, a new
+            unproven-specs entry) and baseline growth are reported once as
+            accepted with that reviewer's login instead of failing; every
+            other violation still fails
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell
@@ -99,7 +107,12 @@ COMMANDS
             steps come from the base branch's copy of the workflow and a pull
             request cannot change them; the guardrails are checked before any
             PR code runs; read-only token, no stored credentials, forks fail.
-            PR code shares the runner afterwards, so review what it changes
+            PR code shares the runner afterwards, so review what it changes.
+            Before the guardrails it asks GitHub for the pull request's
+            reviews (pull-requests: read) and passes a non-author whose latest
+            review approves the head commit as --approved-by to check and
+            gate. dev-trust never exempts by itself: the other path is the
+            ruleset's bypass list, whose merges GitHub records
   evidence  Build the PR evidence package from the latest run of --feature:
             a checklist of every S# in --spec (proven by a passing driver the
             feature map links to it, or justified in
@@ -115,7 +128,9 @@ COMMANDS
             --feature passed on this commit, covers every driver the change
             affects (against --base-ref), and proves each spec those
             drivers' features link by a passing case named with its S#, or
-            the base justified it in .dev-trust/unproven-specs.yaml
+            a justification in .dev-trust/unproven-specs.yaml; with
+            --approved-by, each spec justified by an entry the base does not
+            have is reported as accepted with that reviewer's login
   verify    The delivery verdict on demand, for runtimes without a stop
             hook: the same decision the stop hook makes (check, a passing
             run of the change, lessons, proven specs, and an evidence.json
@@ -184,6 +199,11 @@ OPTIONS
                         reason has actionable (an agent can fix it) and next
                         (the exact command that fixes or rechecks it)
   --feature <name>      Feature environment name (lowercase letters, digits, dashes)
+  --approved-by <login> check and gate: the GitHub login of a reviewer, not
+                        the author, whose approved review accepts this change's
+                        guardrail weakenings (the CI workflow passes it);
+                        secrets, failing drivers, specs without proof or entry
+                        and bugs without a lesson are never exempt
   --tighten             Required by baseline: the baseline may only shrink
   --remote <name>       Remote whose tracking refs base a new branch (default origin)
   --help, -h            Show this help
@@ -207,7 +227,7 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> [--json] | dev-trust run --cwd <project-root> --feature <name> [--changed] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] | dev-trust verify --cwd <project-root> [--json] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
+const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--approved-by <login>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> [--json] | dev-trust run --cwd <project-root> --feature <name> [--changed] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] [--approved-by <login>] | dev-trust verify --cwd <project-root> [--json] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
 
 type trustOptions struct {
 	json    bool
@@ -220,7 +240,20 @@ type trustOptions struct {
 	// trackedOnly limits check to committed files (pre-push: untracked
 	// files are not part of the push).
 	trackedOnly bool
+	// approvedBy is the login of a reviewer whose approved review accepts
+	// the weakenings this change makes (check --approved-by).
+	approvedBy string
 }
+
+// trustLoginPattern is a GitHub user login: letters, digits and single
+// inner hyphens, at most 39 characters. Bot accounts ("name[bot]") do not
+// match.
+var trustLoginPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9]|-[A-Za-z0-9]){0,38}$`)
+
+// trustApprovableRules are the violations an approved review accepts: the
+// change weakens the guardrails (configuration, architecture, a new
+// unproven-specs entry) or grows the baseline. Everything else stays failing.
+var trustApprovableRules = map[string]bool{trust.RuleGuardrailsWeakened: true, trust.RuleBaselineGrowth: true}
 
 func parseTrustOptions(command string, rest []string) (trustOptions, bool) {
 	var opts trustOptions
@@ -230,6 +263,9 @@ func parseTrustOptions(command string, rest []string) (trustOptions, bool) {
 			opts.json = true
 		case (command == "check" || command == "run") && rest[i] == "--base-ref" && opts.baseRef == "" && i+1 < len(rest) && strings.TrimSpace(rest[i+1]) != "":
 			opts.baseRef = rest[i+1]
+			i++
+		case command == "check" && rest[i] == "--approved-by" && opts.approvedBy == "" && i+1 < len(rest) && strings.TrimSpace(rest[i+1]) != "":
+			opts.approvedBy = rest[i+1]
 			i++
 		case command == "run" && rest[i] == "--changed" && !opts.changed:
 			opts.changed = true
@@ -306,6 +342,21 @@ func RunTrust(args []string, stdout io.Writer) error {
 	default:
 		return usageError(trustUsage, args)
 	}
+	if opts.json {
+		schema := map[string]string{"check": "dev-trust.check/v1", "run": "dev-trust.run/v1"}[args[0]]
+		return trustJSONOnFailure(stdout, schema, func(stdout io.Writer) error {
+			return runTrustProjectCommand(args, opts, stdout)
+		})
+	}
+	return runTrustProjectCommand(args, opts, stdout)
+}
+
+// runTrustProjectCommand runs a parsed project command (check, init, status,
+// baseline, pre-push, run).
+func runTrustProjectCommand(args []string, opts trustOptions, stdout io.Writer) error {
+	if opts.approvedBy != "" && !trustLoginPattern.MatchString(opts.approvedBy) {
+		return usageProblem(trustUsage, args, fmt.Sprintf("--approved-by %q is not a GitHub login", opts.approvedBy))
+	}
 	root, err := trustProjectRoot(args[2])
 	if err != nil {
 		return err
@@ -360,6 +411,9 @@ func runTrustInit(root string, stdout io.Writer) error {
 	}
 	mode := trust.DetectMode(files)
 	path, err := trust.InitWithMode(root, mode)
+	if errors.Is(err, trust.ErrConfigExists) {
+		return fmt.Errorf("trust init: %w; init never replaces it: see it with 'dev-trust status --cwd %s', or switch the layer on with 'dev-trust on --cwd %s'", err, root, root)
+	}
 	if err != nil {
 		return err
 	}
@@ -508,10 +562,29 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 	return reportTrustCheck(root, base.ref, opts, stdout, append(meta, result.Blocking...), result)
 }
 
-func reportTrustCheck(root, baseRef string, opts trustOptions, stdout io.Writer, blocking []trust.Violation, result trust.BaselineResult) error {
+func reportTrustCheck(root, baseRef string, opts trustOptions, stdout io.Writer, violations []trust.Violation, result trust.BaselineResult) error {
+	var blocking, accepted []trust.Violation
+	for _, v := range violations {
+		if opts.approvedBy != "" && trustApprovableRules[v.Rule] {
+			v.Outcome, v.ApprovedBy = trust.OutcomeAccepted, opts.approvedBy
+			accepted = append(accepted, v)
+			continue
+		}
+		blocking = append(blocking, v)
+	}
 	annotateTrustViolations(root, baseRef, blocking)
+	annotateTrustViolations(root, baseRef, accepted)
+	if !opts.json {
+		for _, v := range accepted {
+			location := v.Path
+			if v.Line != 0 {
+				location = fmt.Sprintf("%s:%d", v.Path, v.Line)
+			}
+			_, _ = fmt.Fprintf(stdout, "accepted (approved by %s): %s %s: %s\n", v.ApprovedBy, location, v.Rule, v.Message)
+		}
+	}
 	if opts.json {
-		if err := writeTrustCheckJSON(stdout, violationsOutcome(blocking), blocking); err != nil {
+		if err := writeTrustCheckJSON(stdout, violationsOutcome(blocking), append(accepted, blocking...)); err != nil {
 			return err
 		}
 	} else if len(blocking) == 0 {
@@ -732,7 +805,11 @@ func readTrustBaseline(root string) (trust.Baseline, error) {
 	if err != nil {
 		return nil, fmt.Errorf("trust: read %s: %w; rerun 'dev-trust check --cwd %s'", trust.BaselineRelPath, err, root)
 	}
-	return trust.ParseBaseline(content)
+	baseline, err := trust.ParseBaseline(content)
+	if err != nil {
+		return nil, fmt.Errorf("trust: %w; fix that line, or restore the file with 'git -C %s checkout HEAD -- %s', and rerun 'dev-trust check --cwd %s'", err, root, trust.BaselineRelPath, root)
+	}
+	return baseline, nil
 }
 
 // writeTrustBaseline renames a temporary sibling into place, so a symlink at

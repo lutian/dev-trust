@@ -53,25 +53,32 @@ func ConfigPath(root string) string {
 }
 
 // Load reads the project configuration. found is false, with a disabled
-// zero Config, when the project has no configuration file.
+// zero Config, when the project has no configuration file. An error names
+// 'dev-trust check' as the recheck.
 func Load(root string) (Config, bool, error) {
+	return LoadFor(root, "dev-trust check --cwd "+root)
+}
+
+// LoadFor is Load whose error names rerun, the command the caller reruns
+// once the configuration is fixed.
+func LoadFor(root, rerun string) (Config, bool, error) {
 	content, err := os.ReadFile(ConfigPath(root))
 	if errors.Is(err, os.ErrNotExist) {
 		return Config{}, false, nil
 	}
 	if err != nil {
-		return Config{}, false, fmt.Errorf("read %s: %w; %s", ConfigRelPath, err, configFix(root))
+		return Config{}, false, fmt.Errorf("read %s: %w; %s", ConfigRelPath, err, configFix(rerun))
 	}
 	cfg, err := ParseConfig(content)
 	if err != nil {
-		return cfg, true, fmt.Errorf("%w; %s", err, configFix(root))
+		return cfg, true, fmt.Errorf("%w; %s", err, configFix(rerun))
 	}
 	return cfg, true, nil
 }
 
-// configFix names the file to fix and the command that rechecks it.
-func configFix(root string) string {
-	return fmt.Sprintf("fix %s and rerun 'dev-trust check --cwd %s'", ConfigRelPath, root)
+// configFix names the file to fix and the command to rerun.
+func configFix(rerun string) string {
+	return fmt.Sprintf("fix %s and rerun '%s'", ConfigRelPath, rerun)
 }
 
 // ParseConfig decodes and validates configuration bytes, such as the file's

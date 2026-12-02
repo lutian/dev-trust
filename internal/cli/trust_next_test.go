@@ -119,7 +119,7 @@ func TestTrustUsageErrorNamesTheWrongArgument(t *testing.T) {
 		args []string
 		want []string
 	}{
-		"unknown flag":    {[]string{"check", "--cwd", root, "--jsn"}, []string{"dev-trust check: unknown flag --jsn", "usage: dev-trust check --cwd <project-root> [--base-ref <ref>] [--json]"}},
+		"unknown flag":    {[]string{"check", "--cwd", root, "--jsn"}, []string{"dev-trust check: unknown flag --jsn", "usage: dev-trust check --cwd <project-root> [--base-ref <ref>] [--approved-by <login>] [--json]"}},
 		"missing flag":    {[]string{"run", "--cwd", root}, []string{"dev-trust run: missing --feature <name>", "usage: dev-trust run --cwd <project-root> --feature <name>"}},
 		"bad feature":     {[]string{"run", "--cwd", root, "--feature", "Bad!"}, []string{`--feature "Bad!" is not a valid name`}},
 		"missing value":   {[]string{"eval", "--cwd"}, []string{"dev-trust eval: --cwd needs a value", "usage: dev-trust eval --cwd <project-root>"}},

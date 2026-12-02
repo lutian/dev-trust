@@ -20,3 +20,26 @@ func gitShowTopLevel(path string) (string, error) {
 	}
 	return strings.TrimSpace(string(output)), nil
 }
+
+// trustShellPlainPattern is a word the shell reads literally without quotes.
+var trustShellPlainPattern = regexp.MustCompile(`^[A-Za-z0-9._/:@%+=,-]+$`)
+
+// shellWord quotes value for a command line a person or agent copies: plain
+// words stay bare, anything else goes in double quotes with the characters
+// the shell expands there escaped.
+func shellWord(value string) string {
+	if trustShellPlainPattern.MatchString(value) {
+		return value
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(value)
+	return `"` + escaped + `"`
+}
+
+// shellWords joins values with shellWord.
+func shellWords(values []string) string {
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		quoted[i] = shellWord(value)
+	}
+	return strings.Join(quoted, " ")
+}

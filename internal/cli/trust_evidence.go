@@ -164,7 +164,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	specRel := filepath.ToSlash(filepath.Clean(opts.spec))
 	specContent, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(specRel)))
 	if err != nil {
-		return trustEvidence{}, fmt.Errorf("trust evidence: read the spec file: %w; pass --spec with a project-relative file and rerun", err)
+		return trustEvidence{}, fmt.Errorf("trust evidence: read the spec file: %w; pass --spec with a project-relative file and rerun 'dev-trust evidence --cwd %s --feature %s --spec <spec-file>'", err, root, opts.feature)
 	}
 	featureMap, _, err := trust.LoadFeatureMap(root, cfg)
 	if err != nil {

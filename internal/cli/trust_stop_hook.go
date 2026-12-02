@@ -156,15 +156,19 @@ func trustDeliveryGap(root string, cfg trust.Config) string {
 		}
 		reason += "\n" + strings.Join(missing, "\n")
 	} else if dirty {
-		reason = fmt.Sprintf("dev-trust: the trust run recorded uncommitted changes. Commit them, rerun 'dev-trust run --cwd %s --feature <name> --changed' on that commit, then 'dev-trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'. A text log is not evidence.", root, root)
+		reason = fmt.Sprintf("dev-trust: the trust run recorded uncommitted changes. Commit them, rerun 'dev-trust run --cwd %s --feature %s --changed' on that commit, then 'dev-trust evidence --cwd %s --feature %s --spec <spec-file> --risk \"<summary>\"'. A text log is not evidence.", root, covering[0], root, covering[0])
 	} else {
+		feature := covering[0]
 		var missing []string
-		for _, feature := range covering {
-			if !evidenceCoversFeature(root, feature, head) {
-				missing = append(missing, fmt.Sprintf("feature %s has no trust evidence for %s", feature, head))
+		for _, covered := range covering {
+			if !evidenceCoversFeature(root, covered, head) {
+				if len(missing) == 0 {
+					feature = covered
+				}
+				missing = append(missing, fmt.Sprintf("feature %s has no trust evidence for %s", covered, head))
 			}
 		}
-		reason = fmt.Sprintf("dev-trust: the trust run passed and trust evidence is missing. Do not stop. Run 'dev-trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'.\n%s", root, strings.Join(missing, "\n"))
+		reason = fmt.Sprintf("dev-trust: the trust run passed and trust evidence is missing. Do not stop. Run 'dev-trust evidence --cwd %s --feature %s --spec <spec-file> --risk \"<summary>\"'.\n%s", root, feature, strings.Join(missing, "\n"))
 	}
 	return reason
 }

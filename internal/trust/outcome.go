@@ -11,4 +11,7 @@ const (
 	OutcomeNeedsDecision = "needs_decision"
 	OutcomeSkipped       = "skipped"
 	OutcomeUsageError    = "usage_error"
+	// OutcomeAccepted marks a violation a reviewer accepted with an approved
+	// review (check --approved-by); it does not fail the check.
+	OutcomeAccepted = "accepted"
 )

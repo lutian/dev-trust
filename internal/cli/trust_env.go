@@ -73,12 +73,23 @@ func composeFileArgs(files []string) []string {
 }
 
 func runTrustEnv(args []string, stdout io.Writer) error {
-	asJSON := len(args) == 7 && args[1] == "up" && args[6] == "--json"
-	if asJSON {
-		args = args[:6]
+	// env up takes --json in any flag position; the other flags keep their
+	// order. Usage errors diagnose the arguments as given.
+	given, asJSON := args, false
+	if len(args) > 1 && args[1] == "up" {
+		kept := []string{args[0], args[1]}
+		for i := 2; i < len(args); i++ {
+			afterValueFlag := args[i-1] == "--cwd" || args[i-1] == "--feature"
+			if args[i] == "--json" && !asJSON && !afterValueFlag {
+				asJSON = true
+				continue
+			}
+			kept = append(kept, args[i])
+		}
+		args = kept
 	}
 	if len(args) != 6 || (args[1] != "up" && args[1] != "down") || args[2] != "--cwd" || strings.TrimSpace(args[3]) == "" || args[4] != "--feature" || !trust.ValidFeatureName(args[5]) {
-		return usageError(trustEnvUsage, args)
+		return usageError(trustEnvUsage, given)
 	}
 	root, err := trustProjectRoot(args[3])
 	if err != nil {
@@ -212,7 +223,7 @@ func sortedKeys(m map[string]string) []string {
 }
 
 func trustEnvUp(root, feature string, stdout io.Writer) (trustEnvState, error) {
-	cfg, found, err := trust.Load(root)
+	cfg, found, err := trust.LoadFor(root, fmt.Sprintf("dev-trust env up --cwd %s --feature %s", root, feature))
 	if err != nil {
 		return trustEnvState{}, err
 	}
@@ -335,25 +346,28 @@ type trustRunReport struct {
 
 func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 	feature, jsonOutput := opts.feature, opts.json
-	cfg, found, err := trust.Load(root)
+	// scopeFlags keeps the scope of this run in every rerun it suggests.
+	scopeFlags := ""
+	if opts.changed {
+		scopeFlags += " --changed"
+	}
+	if opts.baseRef != "" {
+		scopeFlags += " --base-ref " + shellWord(opts.baseRef)
+	}
+	rerun := fmt.Sprintf("dev-trust run --cwd %s --feature %s%s", root, feature, scopeFlags)
+	cfg, found, err := trust.LoadFor(root, rerun)
 	if err != nil {
 		return err
 	}
 	if !found || !cfg.Enabled || len(cfg.Drivers) == 0 {
-		return fmt.Errorf("trust run: no drivers in %s; add drivers and rerun 'dev-trust run --cwd %s --feature %s'", trust.ConfigRelPath, root, feature)
+		return fmt.Errorf("trust run: no drivers in %s; add drivers and rerun '%s'", trust.ConfigRelPath, rerun)
 	}
 	drivers := cfg.Drivers
 	scopeBase := ""
-	scopeFlags := ""
-	if opts.baseRef != "" {
-		scopeFlags = " --base-ref " + opts.baseRef
-	} else if opts.changed {
-		scopeFlags = " --changed"
-	}
 	if opts.changed || opts.baseRef != "" {
 		scope, err := trustChangeScope(root, cfg, opts.baseRef)
 		if err != nil {
-			return err
+			return fmt.Errorf("trust run: %w; fix it and rerun '%s'", err, rerun)
 		}
 		drivers, scopeBase = scope.Drivers, scope.Base
 		if len(drivers) == 0 {
@@ -371,7 +385,7 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 			return err
 		}
 		if !up {
-			return fmt.Errorf("trust run: the %s environment is not up; run 'dev-trust env up --cwd %s --feature %s' first", feature, root, feature)
+			return fmt.Errorf("trust run: the %s environment is not up; run 'dev-trust env up --cwd %s --feature %s' first, then rerun '%s'", feature, root, feature, rerun)
 		}
 		state = current
 	}
@@ -428,10 +442,10 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		return writeTrustRunReport(artifacts, unfinished)
 	}
 	if err := os.MkdirAll(artifacts, 0o755); err != nil {
-		return fmt.Errorf("trust run: create %s: %w; rerun 'dev-trust run --cwd %s --feature %s'", artifacts, err, root, feature)
+		return fmt.Errorf("trust run: create %s: %w; rerun '%s'", artifacts, err, rerun)
 	}
 	if err := writeUnfinished(); err != nil {
-		return fmt.Errorf("trust run: write report: %w; rerun 'dev-trust run --cwd %s --feature %s'", err, root, feature)
+		return fmt.Errorf("trust run: write report: %w; rerun '%s'", err, rerun)
 	}
 	interrupted := false
 	for _, spec := range drivers {
@@ -459,7 +473,7 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 			report.Passed = false
 		}
 		if err := writeUnfinished(); err != nil {
-			return fmt.Errorf("trust run: write report: %w; rerun 'dev-trust run --cwd %s --feature %s'", err, root, feature)
+			return fmt.Errorf("trust run: write report: %w; rerun '%s'", err, rerun)
 		}
 		if !jsonOutput {
 			if result.Passed {
@@ -483,7 +497,7 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 	}
 	report.Manifest = trustRunManifestFor(root, cfg, drivers, artifacts, report.Results)
 	if err := writeTrustRunReport(artifacts, report); err != nil {
-		return fmt.Errorf("trust run: write report: %w; rerun 'dev-trust run --cwd %s --feature %s'", err, root, feature)
+		return fmt.Errorf("trust run: write report: %w; rerun '%s'", err, rerun)
 	}
 	if jsonOutput {
 		compact, _ := json.Marshal(report)
@@ -492,10 +506,10 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		_, _ = fmt.Fprintf(stdout, "artifacts: %s\n", artifacts)
 	}
 	if interrupted {
-		return fmt.Errorf("trust run: interrupted after %d of %d drivers; drivers were stopped; rerun 'dev-trust run --cwd %s --feature %s%s'", len(report.Results), len(drivers), root, feature, scopeFlags)
+		return fmt.Errorf("trust run: interrupted after %d of %d drivers; drivers were stopped; rerun '%s'", len(report.Results), len(drivers), rerun)
 	}
 	if failed > 0 {
-		return fmt.Errorf("trust run: %d of %d drivers failed; fix the feature and rerun 'dev-trust run --cwd %s --feature %s%s'", failed, len(drivers), root, feature, scopeFlags)
+		return fmt.Errorf("trust run: %d of %d drivers failed; fix the feature and rerun '%s'", failed, len(drivers), rerun)
 	}
 	return nil
 }
