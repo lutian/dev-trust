@@ -1,0 +1,143 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/lutian/dev-trust/internal/filemerge"
+	"github.com/lutian/dev-trust/internal/trust"
+)
+
+type trustDeliveryReason struct {
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	Actionable bool   `json:"actionable"`
+}
+
+type trustDeliveryVerdict struct {
+	Schema                string                `json:"schema"`
+	Root                  string                `json:"root"`
+	Commit                string                `json:"commit"`
+	Dirty                 bool                  `json:"dirty"`
+	Status                string                `json:"status"`
+	Reasons               []trustDeliveryReason `json:"reasons"`
+	ContinuationExhausted bool                  `json:"continuation_exhausted"`
+}
+
+func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
+	var out bytes.Buffer
+	checkErr := runTrustCheck(root, trustOptions{json: true}, &out)
+	cfg, found, loadErr := trust.Load(root)
+	if checkErr == nil && loadErr == nil && (!found || !cfg.Enabled) {
+		return nil, nil
+	}
+	head, _ := gitOutput(root, "rev-parse", "HEAD")
+	status, statusErr := gitOutput(root, "status", "--porcelain")
+	v := &trustDeliveryVerdict{Schema: "dev-trust.delivery/v1", Root: root,
+		Commit: strings.TrimSpace(head), Dirty: statusErr != nil || strings.TrimSpace(status) != "",
+		Status: "blocked", Reasons: []trustDeliveryReason{}}
+	if checkErr != nil {
+		var report trustCheckReport
+		if json.Unmarshal(out.Bytes(), &report) != nil || len(report.Violations) == 0 {
+			v.Reasons = append(v.Reasons, trustDeliveryReason{Code: "check-error", Message: checkErr.Error(), Actionable: true})
+			return v, nil
+		}
+		onlyPaused := true
+		for _, violation := range report.Violations {
+			message := fmt.Sprintf("%s %s: %s", violation.Path, violation.Rule, violation.Message)
+			if violation.Line != 0 {
+				message = fmt.Sprintf("%s:%d %s: %s", violation.Path, violation.Line, violation.Rule, violation.Message)
+			}
+			paused := violation.Rule == trust.RuleSkillUnproven && strings.Contains(violation.Message, "paused by the usage limit")
+			decision := violation.Rule == trust.RuleSkillUnproven && strings.HasPrefix(violation.Message, "needs your decision:")
+			onlyPaused = onlyPaused && paused
+			v.Reasons = append(v.Reasons, trustDeliveryReason{Code: violation.Rule, Message: message, Actionable: !paused && !decision})
+		}
+		if onlyPaused {
+			v.Status = "paused"
+		}
+		return v, nil
+	}
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	if reason := trustDeliveryGap(root, cfg); reason != "" {
+		v.Reasons = append(v.Reasons, trustDeliveryReason{Code: "proof-missing", Message: reason, Actionable: true})
+		return v, nil
+	}
+	v.Status = "passed"
+	return v, nil
+}
+
+func trustDeliveryContinuation(cwd, sessionID string, looping bool) (string, error) {
+	top, err := gitShowTopLevel(cwd)
+	if err != nil {
+		return "", nil
+	}
+	root, err := filepath.EvalSymlinks(top)
+	if err != nil {
+		return "", err
+	}
+	verdict, err := evaluateTrustDelivery(root)
+	if err != nil {
+		return "", err
+	}
+	state, err := trustStateDir(root)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(state, "delivery.json")
+	if verdict == nil {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		return "", nil
+	}
+	var lines []string
+	for _, reason := range verdict.Reasons {
+		if reason.Actionable {
+			lines = append(lines, reason.Message)
+		}
+	}
+	reason := strings.Join(lines, "\n")
+	suffix := ""
+	if len(lines) > 0 {
+		if verdict.Reasons[0].Code == "proof-missing" {
+			suffix = "-delivery"
+		} else {
+			reason = fmt.Sprintf("dev-trust: 'dev-trust check --cwd %s' still fails. Do not stop yet: fix every line below with the command it gives (follow the trust-loop skill), rerun the check, and finish only when it passes or a line says needs your decision.\n\n%s", root, reason)
+		}
+	}
+	statePath, persist := trustStopHookStatePath(sessionID + suffix)
+	if reason != "" {
+		held, holdErr := trustStopHookHold(looping, persist, statePath, reason)
+		if holdErr != nil {
+			return "", holdErr
+		}
+		verdict.ContinuationExhausted = held == ""
+		reason = held
+	} else if persist && verdict.Status == "passed" {
+		for _, suffix := range []string{"", "-delivery"} {
+			if p, ok := trustStopHookStatePath(sessionID + suffix); ok {
+				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+					return "", err
+				}
+			}
+		}
+	}
+	if err := os.MkdirAll(state, 0755); err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(verdict)
+	if err != nil {
+		return "", err
+	}
+	if _, err := filemerge.WriteFileAtomic(path, data, 0644); err != nil {
+		return "", fmt.Errorf("trust delivery: persist verdict: %w", err)
+	}
+	return reason, nil
+}

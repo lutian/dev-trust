@@ -1,0 +1,9 @@
+# Binaries
+/dev-trust
+*.exe
+
+# Test binary
+*.test
+
+# Go coverage
+*.out
