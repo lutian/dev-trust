@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -44,6 +45,10 @@ func runTrustOnOff(args []string, stdout io.Writer) error {
 }
 
 func trustOn(root, hooksDir string, stdout io.Writer) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("dev-trust on: find the home directory: %w; set HOME and rerun 'dev-trust on --cwd %s'", err, root)
+	}
 	_, found, err := trust.Load(root)
 	if err != nil {
 		return err
@@ -58,10 +63,6 @@ func trustOn(root, hooksDir string, stdout io.Writer) error {
 	if err := installTrustHooks(root, hooksDir, stdout); err != nil {
 		return err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("dev-trust on: find the home directory: %w; set HOME and rerun 'dev-trust on --cwd %s'", err, root)
-	}
 	var agents []string
 	for _, id := range runtime.All() {
 		dir := runtime.GlobalConfigDir(id, home)
@@ -71,7 +72,7 @@ func trustOn(root, hooksDir string, stdout io.Writer) error {
 		if _, err := installTrustStopHook(home, id); err != nil {
 			return fmt.Errorf("dev-trust on: install the %s stop hook: %w; fix it and rerun 'dev-trust on --cwd %s'", id, err, root)
 		}
-		if err := installTrustSkills(runtime.SkillsDir(id, home)); err != nil {
+		if err := installTrustSkills(runtime.SkillsDir(id, home), stdout); err != nil {
 			return fmt.Errorf("dev-trust on: install the %s skills: %w; fix it and rerun 'dev-trust on --cwd %s'", id, err, root)
 		}
 		agents = append(agents, string(id))
@@ -124,9 +125,10 @@ func setTrustEnabled(root string, enabled bool) error {
 	return nil
 }
 
-// installTrustSkills writes every shipped skill under dir, replacing the
-// copies a previous install wrote.
-func installTrustSkills(dir string) error {
+// installTrustSkills writes every shipped skill under dir. A file that
+// differs from the shipped one (edited by the user, or an older dev-trust) is
+// kept next to it as <file>.before-dev-trust, and the output says so.
+func installTrustSkills(dir string, stdout io.Writer) error {
 	return fs.WalkDir(skills.FS, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || path == "." {
 			return err
@@ -138,6 +140,13 @@ func installTrustSkills(dir string) error {
 		target := filepath.Join(dir, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
+		}
+		if existing, err := os.ReadFile(target); err == nil && !bytes.Equal(existing, content) {
+			backup := target + ".before-dev-trust"
+			if _, err := filemerge.WriteFileAtomic(backup, existing, 0o644); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(stdout, "dev-trust: kept your edited %s as %s\n", target, backup)
 		}
 		_, err = filemerge.WriteFileAtomic(target, content, 0o644)
 		return err

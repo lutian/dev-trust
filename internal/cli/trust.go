@@ -96,9 +96,10 @@ COMMANDS
             guardrails against the base, runs the drivers in the feature
             environment ci, checks the delivery with gate, and uploads the
             evidence as an artifact. It runs as pull_request_target, so the
-            gate comes from the base branch's copy of the workflow: a pull
-            request cannot edit the gate that judges it (read-only token, no
-            stored credentials, no cache, forks skipped)
+            steps come from the base branch's copy of the workflow and a pull
+            request cannot change them; the guardrails are checked before any
+            PR code runs; read-only token, no stored credentials, forks fail.
+            PR code shares the runner afterwards, so review what it changes
   evidence  Build the PR evidence package from the latest run of --feature:
             a checklist of every S# in --spec (proven by a passing driver the
             feature map links to it, or justified in

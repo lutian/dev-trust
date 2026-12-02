@@ -311,7 +311,7 @@ func TestRunTrustCIInitRunsTheGateFromTheBaseBranch(t *testing.T) {
 	for _, want := range []string{
 		"pull_request_target:",
 		"  contents: read",
-		"if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository",
+		"if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository",
 		"ref: ${{ github.event.pull_request.head.sha || github.sha }}",
 		"persist-credentials: false",
 		"cache: false",

@@ -33,7 +33,13 @@ func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
 	var out bytes.Buffer
 	checkErr := runTrustCheck(root, trustOptions{json: true}, &out)
 	cfg, found, loadErr := trust.Load(root)
-	if checkErr == nil && loadErr == nil && (!found || !cfg.Enabled) {
+	// A project switched off (enabled: false, as 'dev-trust off' sets) is
+	// quiet: off is a decision, and trust check still reports it against the
+	// base, which the CI gate runs. A deleted config is not off and blocks.
+	if loadErr == nil && found && !cfg.Enabled {
+		return nil, nil
+	}
+	if checkErr == nil && loadErr == nil && !found {
 		return nil, nil
 	}
 	head, _ := gitOutput(root, "rev-parse", "HEAD")
