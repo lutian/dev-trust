@@ -68,6 +68,10 @@ type Violation struct {
 	// Outcome is paused or needs_decision when an agent cannot fix the
 	// violation itself; empty when it can.
 	Outcome string `json:"outcome,omitempty"`
+	// Actionable is true when an agent can fix the violation itself.
+	Actionable bool `json:"actionable"`
+	// Next is the exact command that fixes or rechecks the violation.
+	Next string `json:"next,omitempty"`
 }
 
 // Validate rejects overrides the engine cannot honor.

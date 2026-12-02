@@ -101,7 +101,7 @@ type trustEvidenceSpec struct {
 func runTrustEvidence(args []string, stdout io.Writer) error {
 	opts, ok := parseTrustEvidenceOptions(args[1:])
 	if !ok {
-		return usageError(trustEvidenceUsage)
+		return usageError(trustEvidenceUsage, args)
 	}
 	evidence, err := buildTrustEvidence(opts, stdout)
 	if err != nil {
@@ -117,7 +117,7 @@ func runTrustEvidence(args []string, stdout io.Writer) error {
 	if opts.json {
 		record, err := readTrustEvidenceRecord(filepath.Join(evidence.Dir, "evidence.json"))
 		if err != nil {
-			return err
+			return fmt.Errorf("%w; rerun 'dev-trust evidence --cwd %s --feature %s --spec %s --json'", err, opts.cwd, opts.feature, opts.spec)
 		}
 		return writeTrustJSON(stdout, record)
 	}
@@ -172,7 +172,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	}
 	unprovenContent, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(trust.UnprovenSpecsRelPath)))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return trustEvidence{}, fmt.Errorf("trust evidence: read %s: %w", trust.UnprovenSpecsRelPath, err)
+		return trustEvidence{}, fmt.Errorf("trust evidence: read %s: %w; fix it and rerun %s", trust.UnprovenSpecsRelPath, err, rerun)
 	}
 	unproven, err := trust.ParseUnprovenSpecs(unprovenContent)
 	if err != nil {
@@ -348,7 +348,7 @@ func latestTrustRun(root, feature string) (trustRunReport, string, error) {
 		return trustRunReport{}, "", nil
 	}
 	if err != nil {
-		return trustRunReport{}, "", fmt.Errorf("trust evidence: read %s: %w", runs, err)
+		return trustRunReport{}, "", fmt.Errorf("trust evidence: read %s: %w; fix it and rerun 'dev-trust run --cwd %s --feature %s'", runs, err, root, feature)
 	}
 	var names []string
 	for _, e := range entries {
@@ -364,7 +364,7 @@ func latestTrustRun(root, feature string) (trustRunReport, string, error) {
 			continue
 		}
 		if err != nil {
-			return trustRunReport{}, "", fmt.Errorf("trust evidence: read %s: %w", filepath.Join(dir, "report.json"), err)
+			return trustRunReport{}, "", fmt.Errorf("trust evidence: read %s: %w; fix it and rerun 'dev-trust run --cwd %s --feature %s'", filepath.Join(dir, "report.json"), err, root, feature)
 		}
 		var report trustRunReport
 		if err := json.Unmarshal(content, &report); err != nil {

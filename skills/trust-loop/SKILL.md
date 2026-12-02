@@ -13,7 +13,7 @@ Load this skill when a project has `.dev-trust/trust.yaml` and you build, fix, o
 
 ## The Rule
 
-The loop runs until the task has verified local evidence; publish a pull request only when separately authorized. Do not ask the user about anything the loop can resolve. Every block that `dev-trust` prints says what is wrong and gives the exact command to run next: do that, then check again.
+The loop runs until the task has verified local evidence; publish a pull request only when separately authorized. Do not ask the user about anything the loop can resolve. Every block that `dev-trust` prints says what is wrong and gives the exact command to run next: do that, then check again. With `--json`, each violation and delivery reason carries that command in `next` and says in `actionable` whether you can fix it; the stop hook says each rule once as `[rule] message` with the root-relative paths it applies to.
 
 Stop and report to the user only on a condition in [Stop Conditions](#stop-conditions). That list is the only one: `trust-feedback-loop` and every other trust skill use it too.
 

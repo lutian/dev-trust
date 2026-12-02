@@ -242,7 +242,7 @@ func TestRunTrustCheckJSON(t *testing.T) {
 	if err == nil {
 		t.Fatal("RunTrust(check --json) error = nil, want violation failure")
 	}
-	want := `{"schema":"dev-trust.check/v1","outcome":"blocked","violations":[{"path":"app/Screen.kt","line":2,"rule":"compose-no-side-effects","message":"LaunchedEffect/DisposableEffect are banned in screens; move the effect into the ViewModel"}]}` + "\n"
+	want := `{"schema":"dev-trust.check/v1","outcome":"blocked","violations":[{"path":"app/Screen.kt","line":2,"rule":"compose-no-side-effects","message":"LaunchedEffect/DisposableEffect are banned in screens; move the effect into the ViewModel","actionable":true,"next":"dev-trust check --cwd ` + root + `"}]}` + "\n"
 	if out.String() != want {
 		t.Fatalf("stdout = %q, want %q", out.String(), want)
 	}
@@ -377,7 +377,7 @@ func TestRunTrustCheckBlocksBaselineGrowthAgainstHead(t *testing.T) {
 	if err == nil {
 		t.Fatalf("check = %q, want baseline growth to block", out)
 	}
-	if want := ".dev-trust/guardrails-baseline.txt baseline-growth: the baseline may only shrink: web/b.ts no-code-comments added with 1\n"; !strings.Contains(out, want) {
+	if want := ".dev-trust/guardrails-baseline.txt baseline-growth: the baseline may only shrink: web/b.ts no-code-comments added with 1; "; !strings.Contains(out, want) {
 		t.Fatalf("check stdout = %q, want %q", out, want)
 	}
 }
@@ -392,13 +392,13 @@ func TestRunTrustCheckBlocksWeakenedGuardrailsAgainstHead(t *testing.T) {
 
 	enableTrust(t, root, "version: 1\nenabled: true\nguardrails:\n  disable: [react-no-use-effect]\n")
 	out, err := runTrustCapture("check", "--cwd", root)
-	if err == nil || !strings.Contains(out, ".dev-trust/trust.yaml guardrails-weakened: rule react-no-use-effect disabled\n") {
+	if err == nil || !strings.Contains(out, ".dev-trust/trust.yaml guardrails-weakened: rule react-no-use-effect disabled; ") {
 		t.Fatalf("check = %q, %v; want weakened rule", out, err)
 	}
 
 	enableTrust(t, root, "version: 1\nenabled: false\n")
 	out, err = runTrustCapture("check", "--cwd", root)
-	if err == nil || !strings.Contains(out, "guardrails-weakened: trust layer disabled (enabled: false)\n") {
+	if err == nil || !strings.Contains(out, "guardrails-weakened: trust layer disabled (enabled: false); ") {
 		t.Fatalf("check = %q, %v; want disabling to block instead of skip", out, err)
 	}
 
@@ -406,7 +406,7 @@ func TestRunTrustCheckBlocksWeakenedGuardrailsAgainstHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err = runTrustCapture("check", "--cwd", root)
-	if err == nil || !strings.Contains(out, "guardrails-weakened: trust layer configuration removed\n") {
+	if err == nil || !strings.Contains(out, "guardrails-weakened: trust layer configuration removed; ") {
 		t.Fatalf("check = %q, %v; want removal to block", out, err)
 	}
 }
@@ -425,7 +425,7 @@ func TestRunTrustCheckBaseRefCatchesCommittedWeakening(t *testing.T) {
 		t.Fatalf("check against HEAD = %q, %v; want pass because HEAD already holds the change", out, err)
 	}
 	out, err := runTrustCapture("check", "--cwd", root, "--base-ref", base)
-	if err == nil || !strings.Contains(out, "guardrails-weakened: rule no-code-comments disabled\n") {
+	if err == nil || !strings.Contains(out, "guardrails-weakened: rule no-code-comments disabled; ") {
 		t.Fatalf("check --base-ref = %q, %v; want weakened rule", out, err)
 	}
 	if _, err := runTrustCapture("check", "--cwd", root, "--base-ref", "no-such-ref"); err == nil || !strings.Contains(err.Error(), "no-such-ref") {

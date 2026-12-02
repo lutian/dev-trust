@@ -36,10 +36,6 @@ func withOutcome(outcome string, err error) error {
 	return &outcomeError{outcome: outcome, err: err}
 }
 
-func usageError(usage string) error {
-	return withOutcome(trust.OutcomeUsageError, errors.New(usage))
-}
-
 // errorOutcome is the outcome an error stands for: the tagged one, else
 // failed.
 func errorOutcome(err error) string {

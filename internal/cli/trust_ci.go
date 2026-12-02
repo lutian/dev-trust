@@ -40,7 +40,7 @@ var (
 
 func runTrustCI(args []string, stdout io.Writer) error {
 	if len(args) < 4 || args[1] != "init" || args[2] != "--cwd" || strings.TrimSpace(args[3]) == "" {
-		return usageError(trustCIUsage)
+		return usageError(trustCIUsage, args)
 	}
 	repo, ref, force := trustCIDefaultRepo, trustCIDefaultRef, false
 	rest := args[4:]
@@ -55,7 +55,7 @@ func runTrustCI(args []string, stdout io.Writer) error {
 			ref = rest[i+1]
 			i++
 		default:
-			return usageError(trustCIUsage)
+			return usageError(trustCIUsage, args)
 		}
 	}
 	if !trustCIRepoPattern.MatchString(repo) {
@@ -109,10 +109,10 @@ func runTrustCI(args []string, stdout io.Writer) error {
 	}
 	workflow := trustCIWorkflow(cfg, repo, ref, commands)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return fmt.Errorf("trust ci: create %s: %w", filepath.Dir(target), err)
+		return fmt.Errorf("trust ci: create %s: %w; make it writable and rerun 'dev-trust ci init --cwd %s'", filepath.Dir(target), err, root)
 	}
 	if err := os.WriteFile(target, []byte(workflow), 0o644); err != nil {
-		return fmt.Errorf("trust ci: write %s: %w", target, err)
+		return fmt.Errorf("trust ci: write %s: %w; make it writable and rerun 'dev-trust ci init --cwd %s --force'", target, err, root)
 	}
 	_, _ = fmt.Fprintf(stdout, "trust ci: wrote %s (dev-trust from %s at %s); commit it to run the drivers on every pull request\n", trustCIWorkflowPath, repo, ref)
 	_, _ = fmt.Fprintf(stdout, "trust ci: the gate runs from the copy of %s on the base branch, so merge it there first; a pull request's own edits to it apply only after they are merged\n", trustCIWorkflowPath)

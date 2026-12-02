@@ -28,7 +28,7 @@ var trustEnabledLine = regexp.MustCompile(`(?m)^enabled:[ \t]*(true|false)[ \t]*
 // in a project that is off.
 func runTrustOnOff(args []string, stdout io.Writer) error {
 	if len(args) != 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
-		return usageError(trustOnOffUsage)
+		return usageError(trustOnOffUsage, args)
 	}
 	root, err := trustProjectRoot(args[2])
 	if err != nil {
@@ -113,14 +113,14 @@ func setTrustEnabled(root string, enabled bool) error {
 	path := trust.ConfigPath(root)
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("dev-trust: read %s: %w", trust.ConfigRelPath, err)
+		return fmt.Errorf("dev-trust: read %s: %w; fix it and rerun 'dev-trust %s --cwd %s'", trust.ConfigRelPath, err, onOffWord(enabled), root)
 	}
 	if !trustEnabledLine.Match(content) {
 		return fmt.Errorf("dev-trust: %s has no top-level 'enabled: true|false' line; add one and rerun 'dev-trust %s --cwd %s'", trust.ConfigRelPath, map[bool]string{true: "on", false: "off"}[enabled], root)
 	}
 	updated := trustEnabledLine.ReplaceAll(content, []byte(fmt.Sprintf("enabled: %t", enabled)))
 	if _, err := filemerge.WriteFileAtomic(path, updated, 0o644); err != nil {
-		return fmt.Errorf("dev-trust: write %s: %w", trust.ConfigRelPath, err)
+		return fmt.Errorf("dev-trust: write %s: %w; make it writable and rerun 'dev-trust %s --cwd %s'", trust.ConfigRelPath, err, onOffWord(enabled), root)
 	}
 	return nil
 }
@@ -151,4 +151,11 @@ func installTrustSkills(dir string, stdout io.Writer) error {
 		_, err = filemerge.WriteFileAtomic(target, content, 0o644)
 		return err
 	})
+}
+
+func onOffWord(enabled bool) string {
+	if enabled {
+		return "on"
+	}
+	return "off"
 }

@@ -180,7 +180,9 @@ OPTIONS
                         (dev-trust.delivery/v1), eval
                         (dev-trust.eval-result/v1), env up (dev-trust.env/v1,
                         ports), pr (dev-trust.pr/v1, url), kit list
-                        (dev-trust.kits/v1)
+                        (dev-trust.kits/v1). Each check violation and delivery
+                        reason has actionable (an agent can fix it) and next
+                        (the exact command that fixes or rechecks it)
   --feature <name>      Feature environment name (lowercase letters, digits, dashes)
   --tighten             Required by baseline: the baseline may only shrink
   --remote <name>       Remote whose tracking refs base a new branch (default origin)
@@ -189,7 +191,7 @@ OPTIONS
 OUTCOMES AND EXIT CODES
   passed, skipped  0
   failed, blocked  1   (an agent can fix it)
-  usage_error      2
+  usage_error      2   (names the wrong flag or argument and that form's usage)
   paused           3   (a usage limit; rerun after it resets)
   needs_decision   4   (a person must decide)
 
@@ -289,20 +291,20 @@ func RunTrust(args []string, stdout io.Writer) error {
 		return runTrustSessionHook(args, os.Stdin, stdout)
 	}
 	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
-		return usageError(trustUsage)
+		return usageError(trustUsage, args)
 	}
 	opts, ok := parseTrustOptions(args[0], args[3:])
 	if !ok {
-		return usageError(trustUsage)
+		return usageError(trustUsage, args)
 	}
 	switch args[0] {
 	case "check", "init", "status", "baseline", "pre-push":
 	case "run":
 		if opts.feature == "" {
-			return usageError(trustUsage)
+			return usageError(trustUsage, args)
 		}
 	default:
-		return usageError(trustUsage)
+		return usageError(trustUsage, args)
 	}
 	root, err := trustProjectRoot(args[2])
 	if err != nil {
@@ -444,7 +446,7 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 			_, _ = io.WriteString(stdout, "trust check: skipped (trust layer disabled)\n")
 			return nil
 		}
-		return reportTrustCheck(root, opts, stdout, meta, trust.BaselineResult{})
+		return reportTrustCheck(root, base.ref, opts, stdout, meta, trust.BaselineResult{})
 	}
 	current, err := readTrustBaseline(root)
 	if err != nil {
@@ -503,10 +505,11 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 	}
 	meta = append(meta, stubViolations...)
 	result := trust.ApplyBaseline(violations, current.WithoutRules(cfg.ModeDisabledRules()))
-	return reportTrustCheck(root, opts, stdout, append(meta, result.Blocking...), result)
+	return reportTrustCheck(root, base.ref, opts, stdout, append(meta, result.Blocking...), result)
 }
 
-func reportTrustCheck(root string, opts trustOptions, stdout io.Writer, blocking []trust.Violation, result trust.BaselineResult) error {
+func reportTrustCheck(root, baseRef string, opts trustOptions, stdout io.Writer, blocking []trust.Violation, result trust.BaselineResult) error {
+	annotateTrustViolations(root, baseRef, blocking)
 	if opts.json {
 		if err := writeTrustCheckJSON(stdout, violationsOutcome(blocking), blocking); err != nil {
 			return err
@@ -700,7 +703,7 @@ func checkE2EChanges(root string, base trustBase, trackedOnly bool) ([]trust.Vio
 	} else {
 		currentContent, err = os.ReadFile(filepath.Join(root, filepath.FromSlash(trust.TestChangesRelPath)))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("trust check: read %s: %w", trust.TestChangesRelPath, err)
+			return nil, fmt.Errorf("trust check: read %s: %w; fix it and rerun 'dev-trust check --cwd %s'", trust.TestChangesRelPath, err, root)
 		}
 	}
 	currentChanges, err := trust.ParseTestChanges(currentContent)
@@ -787,7 +790,7 @@ func trustProjectFiles(root string, trackedOnly bool) ([]string, error) {
 	}
 	output, err := exec.Command("git", args...).Output()
 	if err != nil {
-		return nil, fmt.Errorf("list project files: %w", err)
+		return nil, fmt.Errorf("list project files: %w; run 'git -C %s status' to see the git error, fix it and rerun 'dev-trust check --cwd %s'", err, root, root)
 	}
 	var files []string
 	for _, rel := range strings.Split(string(output), "\x00") {
@@ -806,19 +809,19 @@ func trustProjectFiles(root string, trackedOnly bool) ([]string, error) {
 func trustProjectRoot(candidate string) (string, error) {
 	canonical, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
-		return "", fmt.Errorf("resolve project root %q: %w", candidate, err)
+		return "", fmt.Errorf("resolve project root %q: %w; pass --cwd the git work tree root ('git rev-parse --show-toplevel' prints it)", candidate, err)
 	}
 	canonical, err = filepath.Abs(canonical)
 	if err != nil {
-		return "", fmt.Errorf("resolve project root %q: %w", candidate, err)
+		return "", fmt.Errorf("resolve project root %q: %w; pass --cwd the git work tree root ('git rev-parse --show-toplevel' prints it)", candidate, err)
 	}
 	gitRoot, err := gitShowTopLevel(canonical)
 	if err != nil {
-		return "", fmt.Errorf("%q is not inside a git work tree: %w", candidate, err)
+		return "", fmt.Errorf("%q is not inside a git work tree: %w; run 'git -C %s init' or pass --cwd a git work tree root", candidate, err, candidate)
 	}
 	canonicalRoot, err := filepath.EvalSymlinks(gitRoot)
 	if err != nil {
-		return "", fmt.Errorf("resolve project root %q: %w", gitRoot, err)
+		return "", fmt.Errorf("resolve project root %q: %w; pass --cwd the git work tree root ('git -C %s rev-parse --show-toplevel' prints it)", gitRoot, err, candidate)
 	}
 	if canonicalRoot != canonical {
 		return "", fmt.Errorf("%q is not the git work tree root; rerun 'dev-trust <init|status> --cwd %s'", candidate, canonicalRoot)

@@ -114,7 +114,7 @@ func trustEvalRerunCommand(root string, opts trustEvalOptions) string {
 func runTrustEval(args []string, stdout io.Writer) error {
 	opts, ok := parseTrustEvalOptions(args[1:])
 	if !ok {
-		return usageError(trustEvalUsage)
+		return usageError(trustEvalUsage, args)
 	}
 	if !opts.json {
 		_, err := evalTrustSkill(opts, stdout)
@@ -232,6 +232,6 @@ func selectTrustEvalRunner(explicit, cursorAgent, codexThread string, fallback t
 	case "codex":
 		return trust.NewCodexRunner(), nil
 	default:
-		return nil, usageError(trustEvalUsage)
+		return nil, usageProblem(trustEvalUsage, []string{"eval"}, fmt.Sprintf("--agent %q is not claude-code, cursor or codex", explicit))
 	}
 }

@@ -33,25 +33,25 @@ type trustKitEntry struct {
 
 func runTrustKit(args []string, stdout io.Writer) error {
 	if len(args) < 2 {
-		return usageError(trustKitUsage)
+		return usageError(trustKitUsage, args)
 	}
 	switch args[1] {
 	case "list":
 		return runTrustKitList(args[2:], stdout)
 	case "show":
-		if len(args) != 3 {
-			return usageError(trustKitUsage)
+		if len(args) != 3 || strings.HasPrefix(args[2], "--") {
+			return usageError(trustKitUsage, args)
 		}
 		return runTrustKitShow(args[2], stdout)
 	case "save":
 		return runTrustKitSave(args[2:], stdout)
 	case "apply":
 		if len(args) != 5 || args[3] != "--cwd" || strings.TrimSpace(args[4]) == "" {
-			return usageError(trustKitUsage)
+			return usageError(trustKitUsage, args)
 		}
 		return runTrustKitApply(args[2], args[4], stdout)
 	}
-	return usageError(trustKitUsage)
+	return usageError(trustKitUsage, args)
 }
 
 func runTrustKitList(args []string, stdout io.Writer) error {
@@ -65,7 +65,7 @@ func runTrustKitList(args []string, stdout io.Writer) error {
 			cwd = args[i+1]
 			i++
 		default:
-			return usageError(trustKitUsage)
+			return usageError(trustKitUsage, append([]string{"kit", "list"}, args...))
 		}
 	}
 	var root string
@@ -126,7 +126,7 @@ func runTrustKitShow(stack string, stdout io.Writer) error {
 	}
 	content, err := os.ReadFile(filepath.Join(dir, "kit.yaml"))
 	if err != nil {
-		return fmt.Errorf("trust kit: read %s: %w", dir, err)
+		return fmt.Errorf("trust kit: read %s: %w; save the kit again with 'dev-trust kit save %s ...' or list the kits with 'dev-trust kit list'", dir, err, stack)
 	}
 	_, _ = fmt.Fprintf(stdout, "# %s\n%s", dir, content)
 	return nil
@@ -134,7 +134,7 @@ func runTrustKitShow(stack string, stdout io.Writer) error {
 
 func runTrustKitSave(args []string, stdout io.Writer) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "--") {
-		return usageError(trustKitUsage)
+		return usageError(trustKitUsage, append([]string{"kit", "save"}, args...))
 	}
 	req := trust.KitSave{Stack: args[0]}
 	var cwd string
@@ -144,7 +144,7 @@ func runTrustKitSave(args []string, stdout io.Writer) error {
 			continue
 		}
 		if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
-			return usageError(trustKitUsage)
+			return usageError(trustKitUsage, append([]string{"kit", "save"}, args...))
 		}
 		value := args[i+1]
 		switch args[i] {
@@ -161,12 +161,12 @@ func runTrustKitSave(args []string, stdout io.Writer) error {
 		case "--setup":
 			req.Setup = append(req.Setup, value)
 		default:
-			return usageError(trustKitUsage)
+			return usageError(trustKitUsage, append([]string{"kit", "save"}, args...))
 		}
 		i++
 	}
 	if cwd == "" || req.Driver == "" {
-		return usageError(trustKitUsage)
+		return usageError(trustKitUsage, append([]string{"kit", "save"}, args...))
 	}
 	root, err := trustProjectRoot(cwd)
 	if err != nil {

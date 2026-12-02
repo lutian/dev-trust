@@ -78,7 +78,7 @@ func runTrustEnv(args []string, stdout io.Writer) error {
 		args = args[:6]
 	}
 	if len(args) != 6 || (args[1] != "up" && args[1] != "down") || args[2] != "--cwd" || strings.TrimSpace(args[3]) == "" || args[4] != "--feature" || !trust.ValidFeatureName(args[5]) {
-		return usageError(trustEnvUsage + " (feature: lowercase letters, digits and dashes)")
+		return usageError(trustEnvUsage, args)
 	}
 	root, err := trustProjectRoot(args[3])
 	if err != nil {

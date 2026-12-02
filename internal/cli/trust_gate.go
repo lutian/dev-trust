@@ -19,7 +19,7 @@ func runTrustGate(args []string, stdout io.Writer) error {
 	var cwd, feature, baseRef string
 	for i := 1; i < len(args); i++ {
 		if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
-			return usageError(trustGateUsage)
+			return usageError(trustGateUsage, args)
 		}
 		switch {
 		case args[i] == "--cwd" && cwd == "":
@@ -29,12 +29,12 @@ func runTrustGate(args []string, stdout io.Writer) error {
 		case args[i] == "--base-ref" && baseRef == "":
 			baseRef = args[i+1]
 		default:
-			return usageError(trustGateUsage)
+			return usageError(trustGateUsage, args)
 		}
 		i++
 	}
 	if cwd == "" || feature == "" {
-		return usageError(trustGateUsage)
+		return usageError(trustGateUsage, args)
 	}
 	if !trust.ValidFeatureName(feature) {
 		return fmt.Errorf("trust gate: invalid feature name %q; use letters, digits, '.', '_' or '-' and rerun '%s'", feature, trustGateUsage)
@@ -60,7 +60,7 @@ func runTrustGate(args []string, stdout io.Writer) error {
 	}
 	head, err := gitRevParse(root, "HEAD")
 	if err != nil {
-		return fmt.Errorf("trust gate: read HEAD: %w", err)
+		return fmt.Errorf("trust gate: read HEAD: %w; commit the change and rerun 'dev-trust gate --cwd %s --feature %s'", err, root, feature)
 	}
 	var gaps []string
 	if covering := trustCoveringFeatures(root, head, false, scope.Drivers); !slices.Contains(covering, feature) {

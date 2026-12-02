@@ -16,6 +16,8 @@ type trustDeliveryReason struct {
 	Code       string `json:"code"`
 	Message    string `json:"message"`
 	Actionable bool   `json:"actionable"`
+	// Next is the exact command that fixes or rechecks the reason.
+	Next string `json:"next,omitempty"`
 }
 
 type trustDeliveryVerdict struct {
@@ -27,6 +29,8 @@ type trustDeliveryVerdict struct {
 	Outcome               string                `json:"outcome"`
 	Reasons               []trustDeliveryReason `json:"reasons"`
 	ContinuationExhausted bool                  `json:"continuation_exhausted"`
+	// violations are the check's blocks behind the reasons, for the hooks.
+	violations []trust.Violation
 }
 
 func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
@@ -50,7 +54,7 @@ func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
 	if checkErr != nil {
 		var report trustCheckReport
 		if json.Unmarshal(out.Bytes(), &report) != nil || len(report.Violations) == 0 {
-			v.Reasons = append(v.Reasons, trustDeliveryReason{Code: "check-error", Message: checkErr.Error(), Actionable: true})
+			v.Reasons = append(v.Reasons, trustDeliveryReason{Code: "check-error", Message: checkErr.Error(), Actionable: true, Next: "dev-trust check --cwd " + root})
 			return v, nil
 		}
 		for _, violation := range report.Violations {
@@ -58,8 +62,9 @@ func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
 			if violation.Line != 0 {
 				message = fmt.Sprintf("%s:%d %s: %s", violation.Path, violation.Line, violation.Rule, violation.Message)
 			}
-			v.Reasons = append(v.Reasons, trustDeliveryReason{Code: violation.Rule, Message: message, Actionable: violation.Outcome == ""})
+			v.Reasons = append(v.Reasons, trustDeliveryReason{Code: violation.Rule, Message: message, Actionable: violation.Outcome == "", Next: violation.Next})
 		}
+		v.violations = report.Violations
 		v.Outcome = violationsOutcome(report.Violations)
 		if v.Outcome == trust.OutcomePaused {
 			v.Status = "paused"
@@ -70,7 +75,7 @@ func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
 		return nil, loadErr
 	}
 	if reason := trustDeliveryGap(root, cfg); reason != "" {
-		v.Reasons = append(v.Reasons, trustDeliveryReason{Code: "proof-missing", Message: reason, Actionable: true})
+		v.Reasons = append(v.Reasons, trustDeliveryReason{Code: "proof-missing", Message: reason, Actionable: true, Next: firstQuotedCommand(reason)})
 		return v, nil
 	}
 	v.Status, v.Outcome = "passed", trust.OutcomePassed
@@ -93,19 +98,15 @@ func trustDeliveryContinuation(cwd, sessionID string, looping bool) (string, err
 	if verdict == nil {
 		return "", persistTrustDelivery(root, nil)
 	}
-	var lines []string
-	for _, reason := range verdict.Reasons {
-		if reason.Actionable {
-			lines = append(lines, reason.Message)
-		}
-	}
-	reason := strings.Join(lines, "\n")
-	suffix := ""
-	if len(lines) > 0 {
-		if verdict.Reasons[0].Code == "proof-missing" {
+	reason, suffix := "", ""
+	switch {
+	case len(verdict.violations) > 0:
+		reason = compactTrustCheckReason(root, verdict.violations)
+	case len(verdict.Reasons) > 0 && verdict.Reasons[0].Actionable:
+		first := verdict.Reasons[0]
+		reason = fmt.Sprintf("dev-trust [%s]: %s", first.Code, strings.TrimPrefix(first.Message, "dev-trust: "))
+		if first.Code == "proof-missing" {
 			suffix = "-delivery"
-		} else {
-			reason = fmt.Sprintf("dev-trust: 'dev-trust check --cwd %s' still fails. Do not stop yet: fix every line below with the command it gives (follow the trust-loop skill), rerun the check, and finish only when it passes or a line says needs your decision.\n\n%s", root, reason)
 		}
 	}
 	statePath, persist := trustStopHookStatePath(sessionID + suffix)
@@ -153,7 +154,7 @@ func persistTrustDelivery(root string, verdict *trustDeliveryVerdict) error {
 		return err
 	}
 	if _, err := filemerge.WriteFileAtomic(path, data, 0644); err != nil {
-		return fmt.Errorf("trust delivery: persist verdict: %w", err)
+		return fmt.Errorf("trust delivery: persist verdict: %w; make %s writable and rerun 'dev-trust verify --cwd %s'", err, state, root)
 	}
 	return nil
 }

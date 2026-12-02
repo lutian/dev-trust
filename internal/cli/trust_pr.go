@@ -47,7 +47,7 @@ func runTrustPR(args []string, stdout io.Writer) error {
 	}
 	opts, ok := parseTrustEvidenceOptions(rest)
 	if !ok || !trustCIRefPattern.MatchString(base) || strings.Contains(base, "..") {
-		return usageError(trustPRUsage)
+		return usageError(trustPRUsage, args)
 	}
 	if !opts.json {
 		_, err := openTrustPR(opts, base, title, stdout)

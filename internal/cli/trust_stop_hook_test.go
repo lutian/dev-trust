@@ -58,7 +58,8 @@ func TestTrustStopHookBlocksTheStopWhileTrustCheckFails(t *testing.T) {
 		}
 		for _, want := range []string{
 			"dev-trust: 'dev-trust check --cwd " + root + "' still fails",
-			"web/a.ts:1 no-code-comments:",
+			"[no-code-comments] ",
+			"\n  web/a.ts:1",
 			"trust-loop",
 		} {
 			if !strings.Contains(decision.Reason, want) {
@@ -173,7 +174,8 @@ func TestTrustStopHookFollowsUpOnCursorWhenTheCheckFails(t *testing.T) {
 		}
 		for _, want := range []string{
 			"dev-trust: 'dev-trust check --cwd " + root + "' still fails",
-			"web/a.ts:1 no-code-comments:",
+			"[no-code-comments] ",
+			"\n  web/a.ts:1",
 			"trust-loop",
 		} {
 			if !strings.Contains(follow.Followup, want) {

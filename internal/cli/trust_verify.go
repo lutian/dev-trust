@@ -24,11 +24,11 @@ func runTrustVerify(args []string, stdout io.Writer) error {
 			cwd = args[i+1]
 			i++
 		default:
-			return usageError(trustVerifyUsage)
+			return usageError(trustVerifyUsage, args)
 		}
 	}
 	if cwd == "" {
-		return usageError(trustVerifyUsage)
+		return usageError(trustVerifyUsage, args)
 	}
 	root, err := trustProjectRoot(cwd)
 	if err != nil {

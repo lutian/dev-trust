@@ -60,10 +60,18 @@ func Load(root string) (Config, bool, error) {
 		return Config{}, false, nil
 	}
 	if err != nil {
-		return Config{}, false, fmt.Errorf("read %s: %w", ConfigRelPath, err)
+		return Config{}, false, fmt.Errorf("read %s: %w; %s", ConfigRelPath, err, configFix(root))
 	}
 	cfg, err := ParseConfig(content)
-	return cfg, true, err
+	if err != nil {
+		return cfg, true, fmt.Errorf("%w; %s", err, configFix(root))
+	}
+	return cfg, true, nil
+}
+
+// configFix names the file to fix and the command that rechecks it.
+func configFix(root string) string {
+	return fmt.Sprintf("fix %s and rerun 'dev-trust check --cwd %s'", ConfigRelPath, root)
 }
 
 // ParseConfig decodes and validates configuration bytes, such as the file's

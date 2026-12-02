@@ -48,15 +48,15 @@ type trustStopHookState struct {
 func runTrustStopHook(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) != 3 || args[1] != "--agent" || !knownTrustStopHookAgent(args[2]) {
 		// refusal:by-design operator-knowledge: only the installer knows which runtime runs the hook; install writes the exact command.
-		return usageError("trust stop-hook: --agent must be claude-code, codex, or cursor")
+		return usageProblem("usage: dev-trust stop-hook --agent <claude-code|codex|cursor>", args, "--agent must be claude-code, codex, or cursor")
 	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxStopHookPayloadBytes))
 	if err != nil {
-		return fmt.Errorf("trust stop-hook: read hook payload: %w", err)
+		return fmt.Errorf("trust stop-hook: read hook payload: %w; the hook payload must be the runtime's JSON event: reinstall the hooks with 'dev-trust on --cwd <project-root>'", err)
 	}
 	var payload trustStopHookPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return fmt.Errorf("trust stop-hook: decode hook payload: %w", err)
+		return fmt.Errorf("trust stop-hook: decode hook payload: %w; the hook payload must be the runtime's JSON event: reinstall the hooks with 'dev-trust on --cwd <project-root>'", err)
 	}
 	if args[2] == "cursor" {
 		return runCursorTrustStopHook(payload, stdout)
@@ -127,12 +127,12 @@ func trustDeliveryGap(root string, cfg trust.Config) string {
 			return fmt.Sprintf("dev-trust: the trust runs could not be read (%v). Do not stop. Fix them, then rerun 'dev-trust run --cwd %s --feature %s --changed'.", err, root, covering[0])
 		}
 		if len(lessons) > 0 {
-			return fmt.Sprintf("dev-trust: a trust run on this branch found a bug that has no lesson yet. Do not stop. Follow the trust-loop skill: a bug needs a test that reproduces it and a skill so it does not happen again.\n\n%s", strings.Join(lessons, "\n"))
+			return fmt.Sprintf("dev-trust: a trust run on this branch found a bug that has no lesson yet. Do not stop. Follow the trust-loop skill: a bug needs a test that reproduces it and a skill so it does not happen again.\n%s", strings.Join(lessons, "\n"))
 		}
 	}
 	if len(covering) > 0 && !dirty {
 		if gaps := trustUnprovenAffectedSpecs(root, cfg, scope.Drivers, covering); len(gaps) > 0 {
-			return fmt.Sprintf("dev-trust: the trust run passed, but specs of the features this change affects are not proven by a named test case. Do not stop. Follow the trust-feedback-loop skill: name each test case with the S# it proves.\n\n%s", strings.Join(gaps, "\n"))
+			return fmt.Sprintf("dev-trust: the trust run passed, but specs of the features this change affects are not proven by a named test case. Do not stop. Follow the trust-feedback-loop skill: name each test case with the S# it proves.\n%s", strings.Join(gaps, "\n"))
 		}
 	}
 	if len(covering) > 0 && !dirty && trustEvidenceCovers(root, covering, head) {
@@ -141,14 +141,20 @@ func trustDeliveryGap(root string, cfg trust.Config) string {
 	var reason string
 	if len(covering) == 0 {
 		var missing []string
+		recording := false
 		for _, spec := range scope.Drivers {
 			if spec.NeedsRecording() {
+				recording = true
 				missing = append(missing, fmt.Sprintf("driver %s (%s) needs both a video and a screenshot for this tree", spec.Name, spec.Kind))
 			} else {
 				missing = append(missing, fmt.Sprintf("driver %s (%s) has no passing trust run for this tree", spec.Name, spec.Kind))
 			}
 		}
-		reason = fmt.Sprintf("dev-trust: this tree has no passing trust run. Do not stop. Follow the trust-loop and trust-feedback-loop skills. Run 'dev-trust run --cwd %s --feature <name> --changed' until it passes; it runs only the drivers the feature map links to what this change touched. A playwright or android driver leaves a video and a screenshot of the real application screen. A page drawn for the test is not the flow. A text log is not evidence. Video validation requires ffprobe from FFmpeg on PATH. Read the feature map before choosing a control. Then run 'dev-trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'.\n\n%s", root, root, strings.Join(missing, "\n"))
+		reason = fmt.Sprintf("dev-trust: this tree has no passing trust run. Do not stop (trust-loop and trust-feedback-loop skills): run 'dev-trust run --cwd %s --feature <name> --changed' until it passes (it runs only the drivers the feature map links to this change), then 'dev-trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'.", root, root)
+		if recording {
+			reason += " A playwright or android driver leaves a video and a screenshot of the real application screen (ffprobe from FFmpeg on PATH validates the video); a page drawn for the test is not the flow. A text log is not evidence. Pick controls from the feature map."
+		}
+		reason += "\n" + strings.Join(missing, "\n")
 	} else if dirty {
 		reason = fmt.Sprintf("dev-trust: the trust run recorded uncommitted changes. Commit them, rerun 'dev-trust run --cwd %s --feature <name> --changed' on that commit, then 'dev-trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'. A text log is not evidence.", root, root)
 	} else {
@@ -158,7 +164,7 @@ func trustDeliveryGap(root string, cfg trust.Config) string {
 				missing = append(missing, fmt.Sprintf("feature %s has no trust evidence for %s", feature, head))
 			}
 		}
-		reason = fmt.Sprintf("dev-trust: the trust run passed and trust evidence is missing. Do not stop. Run 'dev-trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'.\n\n%s", root, strings.Join(missing, "\n"))
+		reason = fmt.Sprintf("dev-trust: the trust run passed and trust evidence is missing. Do not stop. Run 'dev-trust evidence --cwd %s --feature <name> --spec <spec-file> --risk \"<summary>\"'.\n%s", root, strings.Join(missing, "\n"))
 	}
 	return reason
 }

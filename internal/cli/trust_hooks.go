@@ -27,7 +27,7 @@ type plannedHook struct {
 
 func runTrustHooks(args []string, stdout io.Writer) error {
 	if len(args) != 4 || (args[1] != "install" && args[1] != "uninstall") || args[2] != "--cwd" || strings.TrimSpace(args[3]) == "" {
-		return usageError(trustHooksUsage)
+		return usageError(trustHooksUsage, args)
 	}
 	root, err := trustProjectRoot(args[3])
 	if err != nil {

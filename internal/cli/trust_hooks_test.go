@@ -170,7 +170,7 @@ func TestRunTrustPrePushChecksAgainstTheRemoteCommit(t *testing.T) {
 
 	out, err := prePushWithStdin(t, root, "refs/heads/main "+local+" refs/heads/main "+remote+"\n")
 
-	if err == nil || !strings.Contains(out, "guardrails-weakened: rule no-code-comments disabled\n") {
+	if err == nil || !strings.Contains(out, "guardrails-weakened: rule no-code-comments disabled; ") {
 		t.Fatalf("pre-push = %q, %v; want weakening across pushed commits to block", out, err)
 	}
 }
@@ -274,7 +274,7 @@ func TestRunTrustPrePushBasesNewBranchOnTheRemoteTrackingRefs(t *testing.T) {
 
 	out, err := prePushWithStdin(t, root, "refs/heads/feature "+local+" refs/heads/feature "+zeroSHA+"\n")
 
-	if err == nil || !strings.Contains(out, "guardrails-weakened: rule no-code-comments disabled\n") {
+	if err == nil || !strings.Contains(out, "guardrails-weakened: rule no-code-comments disabled; ") {
 		t.Fatalf("pre-push = %q, %v; want a new branch based on the remote's known commits", out, err)
 	}
 }
