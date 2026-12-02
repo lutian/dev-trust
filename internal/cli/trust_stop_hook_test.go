@@ -302,6 +302,10 @@ func TestTrustStopHookIsSilentOnCursorWhenTheRunRecordedTheTree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(evidence, "EVIDENCE.md"), []byte("Commit `"+head+"`.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	record := `{"schema":"dev-trust.evidence/v1","outcome":"passed","feature":"checkout","commit":"` + head + `"}`
+	if err := os.WriteFile(filepath.Join(evidence, "evidence.json"), []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, agent := range []string{"claude-code", "codex", "cursor"} {
 		if out, err := runStopHook(t, agent, deliveryPayload(agent, root, "done-"+agent)); err != nil || out != "" {

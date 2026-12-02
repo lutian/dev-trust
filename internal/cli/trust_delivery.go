@@ -24,6 +24,7 @@ type trustDeliveryVerdict struct {
 	Commit                string                `json:"commit"`
 	Dirty                 bool                  `json:"dirty"`
 	Status                string                `json:"status"`
+	Outcome               string                `json:"outcome"`
 	Reasons               []trustDeliveryReason `json:"reasons"`
 	ContinuationExhausted bool                  `json:"continuation_exhausted"`
 }
@@ -39,25 +40,22 @@ func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
 	status, statusErr := gitOutput(root, "status", "--porcelain")
 	v := &trustDeliveryVerdict{Schema: "dev-trust.delivery/v1", Root: root,
 		Commit: strings.TrimSpace(head), Dirty: statusErr != nil || strings.TrimSpace(status) != "",
-		Status: "blocked", Reasons: []trustDeliveryReason{}}
+		Status: "blocked", Outcome: trust.OutcomeBlocked, Reasons: []trustDeliveryReason{}}
 	if checkErr != nil {
 		var report trustCheckReport
 		if json.Unmarshal(out.Bytes(), &report) != nil || len(report.Violations) == 0 {
 			v.Reasons = append(v.Reasons, trustDeliveryReason{Code: "check-error", Message: checkErr.Error(), Actionable: true})
 			return v, nil
 		}
-		onlyPaused := true
 		for _, violation := range report.Violations {
 			message := fmt.Sprintf("%s %s: %s", violation.Path, violation.Rule, violation.Message)
 			if violation.Line != 0 {
 				message = fmt.Sprintf("%s:%d %s: %s", violation.Path, violation.Line, violation.Rule, violation.Message)
 			}
-			paused := violation.Rule == trust.RuleSkillUnproven && strings.Contains(violation.Message, "paused by the usage limit")
-			decision := violation.Rule == trust.RuleSkillUnproven && strings.HasPrefix(violation.Message, "needs your decision:")
-			onlyPaused = onlyPaused && paused
-			v.Reasons = append(v.Reasons, trustDeliveryReason{Code: violation.Rule, Message: message, Actionable: !paused && !decision})
+			v.Reasons = append(v.Reasons, trustDeliveryReason{Code: violation.Rule, Message: message, Actionable: violation.Outcome == ""})
 		}
-		if onlyPaused {
+		v.Outcome = violationsOutcome(report.Violations)
+		if v.Outcome == trust.OutcomePaused {
 			v.Status = "paused"
 		}
 		return v, nil
@@ -69,7 +67,7 @@ func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
 		v.Reasons = append(v.Reasons, trustDeliveryReason{Code: "proof-missing", Message: reason, Actionable: true})
 		return v, nil
 	}
-	v.Status = "passed"
+	v.Status, v.Outcome = "passed", trust.OutcomePassed
 	return v, nil
 }
 
@@ -86,16 +84,8 @@ func trustDeliveryContinuation(cwd, sessionID string, looping bool) (string, err
 	if err != nil {
 		return "", err
 	}
-	state, err := trustStateDir(root)
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(state, "delivery.json")
 	if verdict == nil {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return "", err
-		}
-		return "", nil
+		return "", persistTrustDelivery(root, nil)
 	}
 	var lines []string
 	for _, reason := range verdict.Reasons {
@@ -129,15 +119,35 @@ func trustDeliveryContinuation(cwd, sessionID string, looping bool) (string, err
 			}
 		}
 	}
-	if err := os.MkdirAll(state, 0755); err != nil {
+	if err := persistTrustDelivery(root, verdict); err != nil {
 		return "", err
+	}
+	return reason, nil
+}
+
+// persistTrustDelivery writes verdict to delivery.json under the git trust
+// state directory, or removes the file when trust is off (nil verdict).
+func persistTrustDelivery(root string, verdict *trustDeliveryVerdict) error {
+	state, err := trustStateDir(root)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(state, "delivery.json")
+	if verdict == nil {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(state, 0755); err != nil {
+		return err
 	}
 	data, err := json.Marshal(verdict)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if _, err := filemerge.WriteFileAtomic(path, data, 0644); err != nil {
-		return "", fmt.Errorf("trust delivery: persist verdict: %w", err)
+		return fmt.Errorf("trust delivery: persist verdict: %w", err)
 	}
-	return reason, nil
+	return nil
 }

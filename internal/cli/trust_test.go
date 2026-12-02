@@ -242,7 +242,7 @@ func TestRunTrustCheckJSON(t *testing.T) {
 	if err == nil {
 		t.Fatal("RunTrust(check --json) error = nil, want violation failure")
 	}
-	want := `{"schema":"dev-trust.check/v1","violations":[{"path":"app/Screen.kt","line":2,"rule":"compose-no-side-effects","message":"LaunchedEffect/DisposableEffect are banned in screens; move the effect into the ViewModel"}]}` + "\n"
+	want := `{"schema":"dev-trust.check/v1","outcome":"blocked","violations":[{"path":"app/Screen.kt","line":2,"rule":"compose-no-side-effects","message":"LaunchedEffect/DisposableEffect are banned in screens; move the effect into the ViewModel"}]}` + "\n"
 	if out.String() != want {
 		t.Fatalf("stdout = %q, want %q", out.String(), want)
 	}

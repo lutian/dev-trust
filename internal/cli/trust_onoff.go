@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -28,7 +27,7 @@ var trustEnabledLine = regexp.MustCompile(`(?m)^enabled:[ \t]*(true|false)[ \t]*
 // in a project that is off.
 func runTrustOnOff(args []string, stdout io.Writer) error {
 	if len(args) != 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
-		return errors.New(trustOnOffUsage)
+		return usageError(trustOnOffUsage)
 	}
 	root, err := trustProjectRoot(args[2])
 	if err != nil {

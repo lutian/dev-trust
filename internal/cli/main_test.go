@@ -24,6 +24,9 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	_ = os.RemoveAll(testHome)
+	if devTrustBinaryPath != "" {
+		_ = os.RemoveAll(filepath.Dir(devTrustBinaryPath))
+	}
 	os.Exit(code)
 }
 

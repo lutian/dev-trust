@@ -19,21 +19,30 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lutian/dev-trust/internal/filemerge"
 	"github.com/lutian/dev-trust/internal/trust"
 )
 
 const (
-	trustEvidenceUsage = "usage: dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> [--risk <summary>] [--base-ref <ref>]"
-	trustRunTimeLayout = "20060102T150405.000000000Z"
+	trustEvidenceUsage = "usage: dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> [--risk <summary>] [--base-ref <ref>] [--json]"
+	// trustEvidenceSchema names both the evidence --json report and the
+	// evidence.json record the delivery decision reads.
+	trustEvidenceSchema = "dev-trust.evidence/v1"
+	trustRunTimeLayout  = "20060102T150405.000000000Z"
 )
 
 type trustEvidenceOptions struct {
 	cwd, feature, spec, risk, baseRef string
+	json                              bool
 }
 
 func parseTrustEvidenceOptions(args []string) (trustEvidenceOptions, bool) {
 	var opts trustEvidenceOptions
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--json" && !opts.json {
+			opts.json = true
+			continue
+		}
 		if i+1 >= len(args) {
 			return opts, false
 		}
@@ -61,22 +70,74 @@ func parseTrustEvidenceOptions(args []string) (trustEvidenceOptions, bool) {
 }
 
 // trustEvidence is a complete evidence package; Dir holds EVIDENCE.md,
-// the PR body.
+// the PR body. Missing lists the absent parts when the package is incomplete.
 type trustEvidence struct {
-	Dir string
+	Dir     string
+	Missing []string
+}
+
+// trustEvidenceRecord is evidence.json, written next to EVIDENCE.md once the
+// package is complete; the delivery decision reads it instead of the
+// Markdown. evidence --json prints the same shape.
+type trustEvidenceRecord struct {
+	Schema   string              `json:"schema"`
+	Outcome  string              `json:"outcome"`
+	Feature  string              `json:"feature"`
+	Commit   string              `json:"commit,omitempty"`
+	Spec     string              `json:"spec,omitempty"`
+	Run      string              `json:"run,omitempty"`
+	Evidence string              `json:"evidence,omitempty"`
+	Specs    []trustEvidenceSpec `json:"specs,omitempty"`
+	Missing  []string            `json:"missing"`
+}
+
+type trustEvidenceSpec struct {
+	ID        string   `json:"id"`
+	Proven    bool     `json:"proven"`
+	ProvenBy  []string `json:"proven_by,omitempty"`
+	Justified string   `json:"justified,omitempty"`
 }
 
 func runTrustEvidence(args []string, stdout io.Writer) error {
 	opts, ok := parseTrustEvidenceOptions(args[1:])
 	if !ok {
-		return errors.New(trustEvidenceUsage)
+		return usageError(trustEvidenceUsage)
 	}
 	evidence, err := buildTrustEvidence(opts, stdout)
 	if err != nil {
+		if opts.json {
+			if len(evidence.Missing) > 0 {
+				_ = writeTrustJSON(stdout, trustEvidenceRecord{Schema: trustEvidenceSchema, Outcome: errorOutcome(err), Feature: opts.feature, Missing: evidence.Missing})
+				return err
+			}
+			return writeTrustJSONFailure(stdout, trustEvidenceSchema, err, nil)
+		}
 		return err
+	}
+	if opts.json {
+		record, err := readTrustEvidenceRecord(filepath.Join(evidence.Dir, "evidence.json"))
+		if err != nil {
+			return err
+		}
+		return writeTrustJSON(stdout, record)
 	}
 	_, _ = fmt.Fprintf(stdout, "evidence: complete, wrote %s\n", filepath.Join(evidence.Dir, "EVIDENCE.md"))
 	return nil
+}
+
+func readTrustEvidenceRecord(path string) (trustEvidenceRecord, error) {
+	var record trustEvidenceRecord
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return record, err
+	}
+	if err := json.Unmarshal(content, &record); err != nil {
+		return record, fmt.Errorf("trust evidence: %s is not an evidence record: %w", path, err)
+	}
+	if record.Schema != trustEvidenceSchema {
+		return record, fmt.Errorf("trust evidence: %s has schema %q, not %s", path, record.Schema, trustEvidenceSchema)
+	}
+	return record, nil
 }
 
 // buildTrustEvidence checks every mandatory part of the evidence package,
@@ -228,14 +289,16 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	}
 
 	if len(missing) > 0 {
-		for _, m := range missing {
-			_, _ = fmt.Fprintf(stdout, "missing: %s\n", m)
+		if !opts.json {
+			for _, m := range missing {
+				_, _ = fmt.Fprintf(stdout, "missing: %s\n", m)
+			}
 		}
 		parts := "parts are"
 		if len(missing) == 1 {
 			parts = "part is"
 		}
-		return trustEvidence{}, fmt.Errorf("trust evidence: %d mandatory %s missing; complete them and rerun 'dev-trust evidence --cwd %s --feature %s --spec %s'", len(missing), parts, root, opts.feature, opts.spec)
+		return trustEvidence{Missing: missing}, withOutcome(trust.OutcomeBlocked, fmt.Errorf("trust evidence: %d mandatory %s missing; complete them and rerun 'dev-trust evidence --cwd %s --feature %s --spec %s'", len(missing), parts, root, opts.feature, opts.spec))
 	}
 
 	markdown := renderTrustEvidence(opts.feature, head, specRel, proofs, run, runDir, lessons, trustDependencyLines(cfg.Environment), strings.TrimSpace(opts.risk))
@@ -252,6 +315,22 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	}
 	if err := os.WriteFile(filepath.Join(dir, "EVIDENCE.md"), []byte(markdown), 0o644); err != nil {
 		return trustEvidence{}, fmt.Errorf("trust evidence: write EVIDENCE.md: %w; rerun %s", err, rerun)
+	}
+	record := trustEvidenceRecord{Schema: trustEvidenceSchema, Outcome: trust.OutcomePassed, Feature: opts.feature, Commit: head, Spec: specRel, Run: runDir, Evidence: filepath.Join(dir, "EVIDENCE.md"), Specs: []trustEvidenceSpec{}, Missing: []string{}}
+	for _, p := range proofs {
+		spec := trustEvidenceSpec{ID: p.ID, Proven: len(p.ProvenBy) > 0, Justified: p.Reason}
+		for _, by := range p.ProvenBy {
+			spec.ProvenBy = append(spec.ProvenBy, by.Name)
+		}
+		record.Specs = append(record.Specs, spec)
+	}
+	encoded, err := json.MarshalIndent(record, "", "  ")
+	if err == nil {
+		// Written last, so its presence means the whole package is there.
+		_, err = filemerge.WriteFileAtomic(filepath.Join(dir, "evidence.json"), append(encoded, '\n'), 0o644)
+	}
+	if err != nil {
+		return trustEvidence{}, fmt.Errorf("trust evidence: write evidence.json: %w; rerun %s", err, rerun)
 	}
 	return trustEvidence{Dir: dir}, nil
 }

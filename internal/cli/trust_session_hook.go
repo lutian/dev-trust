@@ -19,7 +19,7 @@ const cursorSessionContext = `This project has dev-trust enabled. Do the work in
 
 func runTrustSessionHook(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) != 3 || args[1] != "--agent" || (args[2] != "cursor" && args[2] != "codex") {
-		return fmt.Errorf("trust session-hook: --agent must be cursor or codex")
+		return usageError("trust session-hook: --agent must be cursor or codex")
 	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxStopHookPayloadBytes))
 	if err != nil {

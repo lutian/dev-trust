@@ -23,7 +23,16 @@ import (
 	"github.com/lutian/dev-trust/internal/trust"
 )
 
-const trustEnvUsage = "usage: dev-trust env <up|down> --cwd <project-root> --feature <name>"
+const trustEnvUsage = "usage: dev-trust env up --cwd <project-root> --feature <name> [--json] | dev-trust env down --cwd <project-root> --feature <name>"
+
+// trustEnvReport is what env up --json prints.
+type trustEnvReport struct {
+	Schema  string            `json:"schema"`
+	Outcome string            `json:"outcome"`
+	Feature string            `json:"feature"`
+	Project string            `json:"project"`
+	Ports   map[string]string `json:"ports"`
+}
 
 var trustCompose = func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...)
@@ -64,15 +73,27 @@ func composeFileArgs(files []string) []string {
 }
 
 func runTrustEnv(args []string, stdout io.Writer) error {
+	asJSON := len(args) == 7 && args[1] == "up" && args[6] == "--json"
+	if asJSON {
+		args = args[:6]
+	}
 	if len(args) != 6 || (args[1] != "up" && args[1] != "down") || args[2] != "--cwd" || strings.TrimSpace(args[3]) == "" || args[4] != "--feature" || !trust.ValidFeatureName(args[5]) {
-		return errors.New(trustEnvUsage + " (feature: lowercase letters, digits and dashes)")
+		return usageError(trustEnvUsage + " (feature: lowercase letters, digits and dashes)")
 	}
 	root, err := trustProjectRoot(args[3])
 	if err != nil {
 		return err
 	}
+	if args[1] == "up" && asJSON {
+		state, err := trustEnvUp(root, args[5], io.Discard)
+		if err != nil {
+			return writeTrustJSONFailure(stdout, "dev-trust.env/v1", err, nil)
+		}
+		return writeTrustJSON(stdout, trustEnvReport{Schema: "dev-trust.env/v1", Outcome: trust.OutcomePassed, Feature: state.Feature, Project: state.Project, Ports: state.Ports})
+	}
 	if args[1] == "up" {
-		return trustEnvUp(root, args[5], stdout)
+		_, err := trustEnvUp(root, args[5], stdout)
+		return err
 	}
 	return trustEnvDown(root, args[5], stdout)
 }
@@ -190,19 +211,19 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
-func trustEnvUp(root, feature string, stdout io.Writer) error {
+func trustEnvUp(root, feature string, stdout io.Writer) (trustEnvState, error) {
 	cfg, found, err := trust.Load(root)
 	if err != nil {
-		return err
+		return trustEnvState{}, err
 	}
 	if !found || !cfg.Enabled || !cfg.Environment.Defined() {
-		return fmt.Errorf("trust env: no environment.compose or environment.dependencies in %s; add them and rerun 'dev-trust env up --cwd %s --feature %s'", trust.ConfigRelPath, root, feature)
+		return trustEnvState{}, fmt.Errorf("trust env: no environment.compose or environment.dependencies in %s; add them and rerun 'dev-trust env up --cwd %s --feature %s'", trust.ConfigRelPath, root, feature)
 	}
 	if _, up, err := readTrustEnvState(root, feature); err != nil || up {
 		if err != nil {
-			return err
+			return trustEnvState{}, err
 		}
-		return fmt.Errorf("trust env: %s is already up; run 'dev-trust env down --cwd %s --feature %s' first", feature, root, feature)
+		return trustEnvState{}, fmt.Errorf("trust env: %s is already up; run 'dev-trust env down --cwd %s --feature %s' first", feature, root, feature)
 	}
 	state := trustEnvState{
 		Schema:  "dev-trust.env/v1",
@@ -215,20 +236,20 @@ func trustEnvUp(root, feature string, stdout io.Writer) error {
 	}
 	deps, err := writeTrustDepsCompose(root, feature, cfg.Environment)
 	if err != nil {
-		return err
+		return trustEnvState{}, err
 	}
 	if deps != "" {
 		state.Files = append(state.Files, deps)
 	}
 	ports, err := freePorts(cfg.Environment.PortVars())
 	if err != nil {
-		return fmt.Errorf("trust env: %w; rerun 'dev-trust env up --cwd %s --feature %s'", err, root, feature)
+		return trustEnvState{}, fmt.Errorf("trust env: %w; rerun 'dev-trust env up --cwd %s --feature %s'", err, root, feature)
 	}
 	state.Ports = ports
 	upArgs := append(append([]string{"compose", "-p", state.Project}, composeFileArgs(state.Files)...), "up", "-d", "--wait", "--build")
 	if out, err := trustCompose(context.Background(), root, trustEnvVars(state), upArgs...); err != nil {
 		_, _ = composeDown(root, state)
-		return fmt.Errorf("trust env: docker compose up failed: %w\n%s\nthe partial environment was removed; fix it and rerun 'dev-trust env up --cwd %s --feature %s'", err, strings.TrimSpace(string(out)), root, feature)
+		return trustEnvState{}, fmt.Errorf("trust env: docker compose up failed: %w\n%s\nthe partial environment was removed; fix it and rerun 'dev-trust env up --cwd %s --feature %s'", err, strings.TrimSpace(string(out)), root, feature)
 	}
 	// Ctrl-C while the stubs start must still reach the composeDown below.
 	waitCtx, stopWait := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -236,19 +257,19 @@ func trustEnvUp(root, feature string, stdout io.Writer) error {
 	stopWait()
 	if err != nil {
 		_, _ = composeDown(root, state)
-		return fmt.Errorf("trust env: %w; the environment was removed; check the stub's logs and rerun 'dev-trust env up --cwd %s --feature %s'", err, root, feature)
+		return trustEnvState{}, fmt.Errorf("trust env: %w; the environment was removed; check the stub's logs and rerun 'dev-trust env up --cwd %s --feature %s'", err, root, feature)
 	}
 	if err := writeTrustEnvState(root, state); err != nil {
 		if _, downErr := composeDown(root, state); downErr != nil {
-			return fmt.Errorf("%w; removing the started project also failed: %v; run 'docker compose -p %s down -v'", err, downErr, state.Project)
+			return trustEnvState{}, fmt.Errorf("%w; removing the started project also failed: %v; run 'docker compose -p %s down -v'", err, downErr, state.Project)
 		}
-		return fmt.Errorf("%w; the started project was removed; fix it and rerun 'dev-trust env up --cwd %s --feature %s'", err, root, state.Feature)
+		return trustEnvState{}, fmt.Errorf("%w; the started project was removed; fix it and rerun 'dev-trust env up --cwd %s --feature %s'", err, root, state.Feature)
 	}
 	_, _ = fmt.Fprintf(stdout, "trust env: %s up as %s\n", feature, state.Project)
 	for _, key := range sortedKeys(state.Ports) {
 		_, _ = fmt.Fprintf(stdout, "  %s=%s\n", key, state.Ports[key])
 	}
-	return nil
+	return state, nil
 }
 
 func writeTrustEnvState(root string, state trustEnvState) error {
@@ -297,10 +318,15 @@ type trustRunReport struct {
 	Feature string `json:"feature"`
 	// Commit and Dirty say what code the run tested: HEAD, plus whether the
 	// working tree had uncommitted or untracked changes.
-	Commit      string               `json:"commit,omitempty"`
-	Dirty       bool                 `json:"dirty,omitempty"`
-	Branch      string               `json:"branch,omitempty"`
-	Passed      bool                 `json:"passed"`
+	Commit  string `json:"commit,omitempty"`
+	Dirty   bool   `json:"dirty,omitempty"`
+	Branch  string `json:"branch,omitempty"`
+	Passed  bool   `json:"passed"`
+	Outcome string `json:"outcome,omitempty"`
+	// Base and Drivers record a scoped run (--changed or --base-ref): the
+	// base the change was measured against and the drivers it selected.
+	Base        string               `json:"base,omitempty"`
+	Drivers     []string             `json:"drivers,omitempty"`
 	Interrupted bool                 `json:"interrupted,omitempty"`
 	Artifacts   string               `json:"artifacts"`
 	Results     []trust.DriverResult `json:"results"`
@@ -317,6 +343,7 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		return fmt.Errorf("trust run: no drivers in %s; add drivers and rerun 'dev-trust run --cwd %s --feature %s'", trust.ConfigRelPath, root, feature)
 	}
 	drivers := cfg.Drivers
+	scopeBase := ""
 	scopeFlags := ""
 	if opts.baseRef != "" {
 		scopeFlags = " --base-ref " + opts.baseRef
@@ -328,8 +355,11 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		drivers = scope.Drivers
+		drivers, scopeBase = scope.Drivers, scope.Base
 		if len(drivers) == 0 {
+			if jsonOutput {
+				return writeTrustJSON(stdout, trustRunSkipped{Schema: "dev-trust.run/v1", Feature: feature, Passed: true, Outcome: trust.OutcomeSkipped, Base: scope.Base, Drivers: []string{}, Results: []trust.DriverResult{}})
+			}
 			_, _ = fmt.Fprintf(stdout, "trust run: no driver is affected by the change since %s; nothing to run\n", shortCommit(scope.Base))
 			return nil
 		}
@@ -355,7 +385,12 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		return err
 	}
 	artifacts := filepath.Join(stateDir, "runs", feature, time.Now().UTC().Format(trustRunTimeLayout))
-	report := trustRunReport{Schema: "dev-trust.run/v1", Feature: feature, Passed: true, Artifacts: artifacts}
+	report := trustRunReport{Schema: "dev-trust.run/v1", Feature: feature, Passed: true, Artifacts: artifacts, Base: scopeBase}
+	if opts.changed || opts.baseRef != "" {
+		for _, spec := range drivers {
+			report.Drivers = append(report.Drivers, spec.Name)
+		}
+	}
 	// Record what the drivers test, so evidence can tie this run to a commit.
 	if head, err := gitOutput(root, "rev-parse", "HEAD"); err == nil {
 		report.Commit = strings.TrimSpace(head)
@@ -442,6 +477,10 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		report.Interrupted = true
 		report.Passed = false
 	}
+	report.Outcome = trust.OutcomePassed
+	if !report.Passed {
+		report.Outcome = trust.OutcomeFailed
+	}
 	report.Manifest = trustRunManifestFor(root, cfg, drivers, artifacts, report.Results)
 	if err := writeTrustRunReport(artifacts, report); err != nil {
 		return fmt.Errorf("trust run: write report: %w; rerun 'dev-trust run --cwd %s --feature %s'", err, root, feature)
@@ -459,6 +498,18 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		return fmt.Errorf("trust run: %d of %d drivers failed; fix the feature and rerun 'dev-trust run --cwd %s --feature %s%s'", failed, len(drivers), root, feature, scopeFlags)
 	}
 	return nil
+}
+
+// trustRunSkipped is what run --json prints when the change affects no
+// driver: nothing ran, against which base, and the (empty) selection.
+type trustRunSkipped struct {
+	Schema  string               `json:"schema"`
+	Feature string               `json:"feature"`
+	Passed  bool                 `json:"passed"`
+	Outcome string               `json:"outcome"`
+	Base    string               `json:"base"`
+	Drivers []string             `json:"drivers"`
+	Results []trust.DriverResult `json:"results"`
 }
 
 // writeTrustRunReport replaces dir/report.json in one rename, so a reader

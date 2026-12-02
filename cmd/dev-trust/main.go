@@ -12,6 +12,6 @@ import (
 func main() {
 	if err := cli.RunTrust(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		os.Exit(cli.ExitCode(err))
 	}
 }

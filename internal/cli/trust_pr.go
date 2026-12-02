@@ -1,15 +1,25 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/lutian/dev-trust/internal/trust"
 )
 
-const trustPRUsage = "usage: dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file> --risk <summary> [--base <branch>] [--title <title>] [--base-ref <ref>]"
+const trustPRUsage = "usage: dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file> --risk <summary> [--base <branch>] [--title <title>] [--base-ref <ref>] [--json]"
+
+const trustPRSchema = "dev-trust.pr/v1"
+
+type trustPRReport struct {
+	Schema   string `json:"schema"`
+	Outcome  string `json:"outcome"`
+	URL      string `json:"url"`
+	Evidence string `json:"evidence"`
+}
 
 // trustPRCommand runs gh; tests replace it.
 var trustPRCommand = func(dir string, name string, args ...string) ([]byte, error) {
@@ -37,37 +47,54 @@ func runTrustPR(args []string, stdout io.Writer) error {
 	}
 	opts, ok := parseTrustEvidenceOptions(rest)
 	if !ok || !trustCIRefPattern.MatchString(base) || strings.Contains(base, "..") {
-		return errors.New(trustPRUsage)
+		return usageError(trustPRUsage)
 	}
+	if !opts.json {
+		_, err := openTrustPR(opts, base, title, stdout)
+		return err
+	}
+	report, err := openTrustPR(opts, base, title, stdout)
+	if err != nil {
+		return writeTrustJSONFailure(stdout, trustPRSchema, err, report.missing)
+	}
+	return writeTrustJSON(stdout, trustPRReport{Schema: trustPRSchema, Outcome: trust.OutcomePassed, URL: report.url, Evidence: report.evidence})
+}
+
+type trustPROpened struct {
+	url, evidence string
+	missing       []string
+}
+
+func openTrustPR(opts trustEvidenceOptions, base, title string, stdout io.Writer) (trustPROpened, error) {
 	root, err := trustProjectRoot(opts.cwd)
 	if err != nil {
-		return err
+		return trustPROpened{}, err
 	}
 	branchOut, err := gitOutput(root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	branch := strings.TrimSpace(branchOut)
 	if err != nil || branch == "" {
-		return fmt.Errorf("trust pr: HEAD in %s is not on a branch; check out the feature branch and rerun 'dev-trust pr --cwd %s ...'", root, root)
+		return trustPROpened{}, fmt.Errorf("trust pr: HEAD in %s is not on a branch; check out the feature branch and rerun 'dev-trust pr --cwd %s ...'", root, root)
 	}
 	if branch == base {
-		return fmt.Errorf("trust pr: %s is the base branch; check out the feature branch, or pass --base with the branch to merge into, and rerun 'dev-trust pr --cwd %s ...'", branch, root)
+		return trustPROpened{}, fmt.Errorf("trust pr: %s is the base branch; check out the feature branch, or pass --base with the branch to merge into, and rerun 'dev-trust pr --cwd %s ...'", branch, root)
 	}
 	upstream, err := gitOutput(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
 	if err != nil || strings.TrimSpace(upstream) == "" {
-		return fmt.Errorf("trust pr: %s is not pushed; push it with 'git push -u origin %s' and rerun 'dev-trust pr --cwd %s ...'", branch, branch, root)
+		return trustPROpened{}, fmt.Errorf("trust pr: %s is not pushed; push it with 'git push -u origin %s' and rerun 'dev-trust pr --cwd %s ...'", branch, branch, root)
 	}
 	upstream = strings.TrimSpace(upstream)
 	counts, err := gitOutput(root, "rev-list", "--left-right", "--count", "HEAD...@{u}")
 	if err != nil {
-		return fmt.Errorf("trust pr: compare %s with %s: %w; rerun 'dev-trust pr --cwd %s ...'", branch, upstream, err, root)
+		return trustPROpened{}, fmt.Errorf("trust pr: compare %s with %s: %w; rerun 'dev-trust pr --cwd %s ...'", branch, upstream, err, root)
 	}
 	// The left count is commits only on HEAD (ahead), the right count
 	// commits only on the upstream (behind).
 	ahead, behind, _ := strings.Cut(strings.TrimSpace(counts), "\t")
 	if behind != "0" {
-		return fmt.Errorf("trust pr: %s has commits that %s does not; update with 'git pull --rebase', rerun 'dev-trust run' and 'dev-trust pr --cwd %s ...'", upstream, branch, root)
+		return trustPROpened{}, fmt.Errorf("trust pr: %s has commits that %s does not; update with 'git pull --rebase', rerun 'dev-trust run' and 'dev-trust pr --cwd %s ...'", upstream, branch, root)
 	}
 	if ahead != "0" {
-		return fmt.Errorf("trust pr: %s has commits that are not pushed to %s; push them with 'git push' and rerun 'dev-trust pr --cwd %s ...'", branch, upstream, root)
+		return trustPROpened{}, fmt.Errorf("trust pr: %s has commits that are not pushed to %s; push them with 'git push' and rerun 'dev-trust pr --cwd %s ...'", branch, upstream, root)
 	}
 	// The PR head is the branch as pushed, which may differ from the local name.
 	head := branch
@@ -78,20 +105,24 @@ func runTrustPR(args []string, stdout io.Writer) error {
 	}
 	evidence, err := buildTrustEvidence(opts, stdout)
 	if err != nil {
-		return err
+		return trustPROpened{missing: evidence.Missing}, err
 	}
 	if title == "" {
 		subject, err := gitOutput(root, "log", "-1", "--format=%s")
 		if err != nil {
-			return fmt.Errorf("trust pr: read the last commit subject: %w; pass --title and rerun 'dev-trust pr --cwd %s ...'", err, root)
+			return trustPROpened{}, fmt.Errorf("trust pr: read the last commit subject: %w; pass --title and rerun 'dev-trust pr --cwd %s ...'", err, root)
 		}
 		title = strings.TrimSpace(subject)
 	}
 	body := filepath.Join(evidence.Dir, "EVIDENCE.md")
 	out, err := trustPRCommand(root, "gh", "pr", "create", "--base", base, "--head", head, "--title", title, "--body-file", body)
 	if err != nil {
-		return fmt.Errorf("trust pr: gh pr create failed: %v: %s; fix what gh reports (for a login problem run 'gh auth login') and rerun 'dev-trust pr --cwd %s ...'", err, strings.TrimSpace(string(out)), root)
+		return trustPROpened{}, fmt.Errorf("trust pr: gh pr create failed: %v: %s; fix what gh reports (for a login problem run 'gh auth login') and rerun 'dev-trust pr --cwd %s ...'", err, strings.TrimSpace(string(out)), root)
+	}
+	if opts.json {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		return trustPROpened{url: strings.TrimSpace(lines[len(lines)-1]), evidence: body}, nil
 	}
 	_, _ = fmt.Fprintf(stdout, "%s\ntrust pr: opened with the evidence in %s; merging stays with you\n", strings.TrimSpace(string(out)), body)
-	return nil
+	return trustPROpened{evidence: body}, nil
 }

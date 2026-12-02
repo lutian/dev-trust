@@ -48,7 +48,7 @@ type trustStopHookState struct {
 func runTrustStopHook(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) != 3 || args[1] != "--agent" || !knownTrustStopHookAgent(args[2]) {
 		// refusal:by-design operator-knowledge: only the installer knows which runtime runs the hook; install writes the exact command.
-		return fmt.Errorf("trust stop-hook: --agent must be claude-code, codex, or cursor")
+		return usageError("trust stop-hook: --agent must be claude-code, codex, or cursor")
 	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxStopHookPayloadBytes))
 	if err != nil {
@@ -278,11 +278,11 @@ func evidenceCoversFeature(root, feature, commit string) bool {
 	}
 	found := false
 	_ = filepath.WalkDir(filepath.Join(state, "evidence", feature), func(path string, entry os.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || entry.Name() != "EVIDENCE.md" {
+		if err != nil || entry.IsDir() || entry.Name() != "evidence.json" {
 			return nil
 		}
-		content, err := os.ReadFile(path)
-		if err == nil && strings.Contains(string(content), commit) {
+		record, err := readTrustEvidenceRecord(path)
+		if err == nil && record.Outcome == trust.OutcomePassed && record.Feature == feature && record.Commit == commit {
 			found = true
 			return os.ErrExist
 		}

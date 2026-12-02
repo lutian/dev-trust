@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -20,7 +19,7 @@ func runTrustGate(args []string, stdout io.Writer) error {
 	var cwd, feature, baseRef string
 	for i := 1; i < len(args); i++ {
 		if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
-			return errors.New(trustGateUsage)
+			return usageError(trustGateUsage)
 		}
 		switch {
 		case args[i] == "--cwd" && cwd == "":
@@ -30,12 +29,12 @@ func runTrustGate(args []string, stdout io.Writer) error {
 		case args[i] == "--base-ref" && baseRef == "":
 			baseRef = args[i+1]
 		default:
-			return errors.New(trustGateUsage)
+			return usageError(trustGateUsage)
 		}
 		i++
 	}
 	if cwd == "" || feature == "" {
-		return errors.New(trustGateUsage)
+		return usageError(trustGateUsage)
 	}
 	if !trust.ValidFeatureName(feature) {
 		return fmt.Errorf("trust gate: invalid feature name %q; use letters, digits, '.', '_' or '-' and rerun '%s'", feature, trustGateUsage)

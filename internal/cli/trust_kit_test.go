@@ -87,8 +87,9 @@ func TestRunTrustKitListMarksTheKitsThatFitTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	var report struct {
-		Schema string `json:"schema"`
-		Kits   []struct {
+		Schema  string `json:"schema"`
+		Outcome string `json:"outcome"`
+		Kits    []struct {
 			Stack  string   `json:"stack"`
 			Fits   bool     `json:"fits"`
 			Detect []string `json:"detect"`
@@ -97,7 +98,7 @@ func TestRunTrustKitListMarksTheKitsThatFitTheProject(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("json %q: %v", out, err)
 	}
-	if report.Schema != "dev-trust.kits/v1" || len(report.Kits) != 1 || !report.Kits[0].Fits || report.Kits[0].Detect[0] != "angular.json" {
+	if report.Schema != "dev-trust.kits/v1" || report.Outcome != "passed" || len(report.Kits) != 1 || !report.Kits[0].Fits || report.Kits[0].Detect[0] != "angular.json" {
 		t.Fatalf("report = %#v", report)
 	}
 }

@@ -76,7 +76,7 @@ func CheckSkillEval(root string, cfg Config, dir string, content []byte, record 
 	}
 	rerun := fmt.Sprintf("'dev-trust eval --cwd %s --skill %s --task %s'", root, dir, entry.Task)
 	hash := SkillContentHash(content)
-	var message string
+	var message, outcome string
 	switch {
 	case record == nil || record.ContentHash != hash:
 		message = fmt.Sprintf("the skill changed and has no passing eval of this version; run %s and commit %s", rerun, SkillEvalRecordRelPath(dir))
@@ -84,12 +84,15 @@ func CheckSkillEval(root string, cfg Config, dir string, content []byte, record 
 		return Violation{}, false
 	case record.Status == EvalNeedsDecision && record.MergedInto != "":
 		message = fmt.Sprintf("needs your decision: it does the same job as %s, and their merge still failed after %d iterations; change the skills or the task and rerun %s", record.MergedInto, record.Iterations, rerun)
+		outcome = OutcomeNeedsDecision
 	case record.Status == EvalNeedsDecision:
 		message = fmt.Sprintf("needs your decision: the eval of this version still failed after %d iterations; change the skill or the task and rerun %s", record.Iterations, rerun)
+		outcome = OutcomeNeedsDecision
 	case record.Status == EvalPaused:
 		message = fmt.Sprintf("the eval of this version was paused by the usage limit; rerun %s after it resets", rerun)
+		outcome = OutcomePaused
 	default:
 		message = fmt.Sprintf("the eval record has an unknown status %q; rerun %s", strings.TrimSpace(string(record.Status)), rerun)
 	}
-	return Violation{Path: file, Line: 1, Rule: RuleSkillUnproven, Message: message}, true
+	return Violation{Path: file, Line: 1, Rule: RuleSkillUnproven, Message: message, Outcome: outcome}, true
 }

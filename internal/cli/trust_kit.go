@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +16,7 @@ const trustKitUsage = "usage: dev-trust kit list [--cwd <project-root>] [--json]
 
 type trustKitReport struct {
 	Schema  string             `json:"schema"`
+	Outcome string             `json:"outcome"`
 	Store   string             `json:"store"`
 	Kits    []trustKitEntry    `json:"kits"`
 	Skipped []trust.KitProblem `json:"skipped"`
@@ -33,25 +33,25 @@ type trustKitEntry struct {
 
 func runTrustKit(args []string, stdout io.Writer) error {
 	if len(args) < 2 {
-		return errors.New(trustKitUsage)
+		return usageError(trustKitUsage)
 	}
 	switch args[1] {
 	case "list":
 		return runTrustKitList(args[2:], stdout)
 	case "show":
 		if len(args) != 3 {
-			return errors.New(trustKitUsage)
+			return usageError(trustKitUsage)
 		}
 		return runTrustKitShow(args[2], stdout)
 	case "save":
 		return runTrustKitSave(args[2:], stdout)
 	case "apply":
 		if len(args) != 5 || args[3] != "--cwd" || strings.TrimSpace(args[4]) == "" {
-			return errors.New(trustKitUsage)
+			return usageError(trustKitUsage)
 		}
 		return runTrustKitApply(args[2], args[4], stdout)
 	}
-	return errors.New(trustKitUsage)
+	return usageError(trustKitUsage)
 }
 
 func runTrustKitList(args []string, stdout io.Writer) error {
@@ -65,7 +65,7 @@ func runTrustKitList(args []string, stdout io.Writer) error {
 			cwd = args[i+1]
 			i++
 		default:
-			return errors.New(trustKitUsage)
+			return usageError(trustKitUsage)
 		}
 	}
 	var root string
@@ -83,7 +83,7 @@ func runTrustKitList(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	report := trustKitReport{Schema: "dev-trust.kits/v1", Store: store, Kits: []trustKitEntry{}, Skipped: []trust.KitProblem{}}
+	report := trustKitReport{Schema: "dev-trust.kits/v1", Outcome: trust.OutcomePassed, Store: store, Kits: []trustKitEntry{}, Skipped: []trust.KitProblem{}}
 	report.Skipped = append(report.Skipped, problems...)
 	for _, kit := range kits {
 		entry := trustKitEntry{Stack: kit.Stack, Detect: kit.Detect, Requires: kit.Requires, Driver: kit.Driver.Name, Kind: kit.Driver.Kind}
@@ -134,7 +134,7 @@ func runTrustKitShow(stack string, stdout io.Writer) error {
 
 func runTrustKitSave(args []string, stdout io.Writer) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "--") {
-		return errors.New(trustKitUsage)
+		return usageError(trustKitUsage)
 	}
 	req := trust.KitSave{Stack: args[0]}
 	var cwd string
@@ -144,7 +144,7 @@ func runTrustKitSave(args []string, stdout io.Writer) error {
 			continue
 		}
 		if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
-			return errors.New(trustKitUsage)
+			return usageError(trustKitUsage)
 		}
 		value := args[i+1]
 		switch args[i] {
@@ -161,12 +161,12 @@ func runTrustKitSave(args []string, stdout io.Writer) error {
 		case "--setup":
 			req.Setup = append(req.Setup, value)
 		default:
-			return errors.New(trustKitUsage)
+			return usageError(trustKitUsage)
 		}
 		i++
 	}
 	if cwd == "" || req.Driver == "" {
-		return errors.New(trustKitUsage)
+		return usageError(trustKitUsage)
 	}
 	root, err := trustProjectRoot(cwd)
 	if err != nil {

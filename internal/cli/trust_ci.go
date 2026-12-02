@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -41,7 +40,7 @@ var (
 
 func runTrustCI(args []string, stdout io.Writer) error {
 	if len(args) < 4 || args[1] != "init" || args[2] != "--cwd" || strings.TrimSpace(args[3]) == "" {
-		return errors.New(trustCIUsage)
+		return usageError(trustCIUsage)
 	}
 	repo, ref, force := trustCIDefaultRepo, trustCIDefaultRef, false
 	rest := args[4:]
@@ -56,7 +55,7 @@ func runTrustCI(args []string, stdout io.Writer) error {
 			ref = rest[i+1]
 			i++
 		default:
-			return errors.New(trustCIUsage)
+			return usageError(trustCIUsage)
 		}
 	}
 	if !trustCIRepoPattern.MatchString(repo) {

@@ -26,7 +26,8 @@ USAGE
   dev-trust baseline --cwd <project-root> --tighten
   dev-trust hooks <install|uninstall> --cwd <project-root>
   dev-trust pre-push --cwd <project-root> [--remote <name>]
-  dev-trust env <up|down> --cwd <project-root> --feature <name>
+  dev-trust env up --cwd <project-root> --feature <name> [--json]
+  dev-trust env down --cwd <project-root> --feature <name>
   dev-trust run --cwd <project-root> --feature <name> [--changed]
                [--base-ref <ref>] [--json]
   dev-trust kit list [--cwd <project-root>] [--json]
@@ -36,10 +37,14 @@ USAGE
                      [--requires <program>]... [--setup <command>]... [--force]
   dev-trust kit apply <stack> --cwd <project-root>
   dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file>
-                    [--risk <summary>] [--base-ref <ref>]
+                    [--risk <summary>] [--base-ref <ref>] [--json]
+  dev-trust verify --cwd <project-root> [--json]
   dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file>
               --risk <summary> [--base <branch>] [--title <title>]
-              [--base-ref <ref>]
+              [--base-ref <ref>] [--json]
+  dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file>
+                [--candidates 1-3] [--iterations 1-3] [--model <model>]
+                [--agent claude-code|cursor|codex] [--json]
   dev-trust ci init --cwd <project-root> [--dev-trust-repo <https-url>]
                    [--dev-trust-ref <branch-or-tag>] [--force]
   dev-trust stop-hook --agent <claude-code|codex|cursor>
@@ -103,12 +108,18 @@ COMMANDS
             --risk summary, plus the run manifest; an artifact that changed
             or vanished after the run, or a run without a manifest, blocks. Videos must decode with ffprobe (FFmpeg on PATH);
             screenshots must decode as images. Missing ffprobe blocks proof. Lists every missing part and writes nothing until
-            all are there; then writes EVIDENCE.md under the git directory
+            all are there; then writes EVIDENCE.md and evidence.json (the
+            record the delivery decision reads) under the git directory
   gate      The delivery gate CI runs after the drivers: the latest run of
             --feature passed on this commit, covers every driver the change
             affects (against --base-ref), and proves each spec those
             drivers' features link by a passing case named with its S#, or
             the base justified it in .dev-trust/unproven-specs.yaml
+  verify    The delivery verdict on demand, for runtimes without a stop
+            hook: the same decision the stop hook makes (check, a passing
+            run of the change, lessons, proven specs, and an evidence.json
+            for this commit), persisted to delivery.json; never holds the
+            agent. --json prints the dev-trust.delivery/v1 verdict
   pr        Open a pull request whose body is the evidence package: refuses
             unless the branch is pushed with no unpushed commits and the
             evidence is complete, then runs 'gh pr create' against --base
@@ -161,12 +172,25 @@ OPTIONS
                         flow file or definition changed; every driver when there
                         is no feature map or the base is unknown. The delivery
                         gate requires the same drivers
-  --json                Print the check report as dev-trust.check/v1 JSON
-                        (run: dev-trust.run/v1)
+  --json                Print one JSON object with an outcome field: check
+                        (dev-trust.check/v1), run (dev-trust.run/v1; with
+                        nothing to run, the base and the empty driver list),
+                        evidence (dev-trust.evidence/v1, missing[]), verify
+                        (dev-trust.delivery/v1), eval
+                        (dev-trust.eval-result/v1), env up (dev-trust.env/v1,
+                        ports), pr (dev-trust.pr/v1, url), kit list
+                        (dev-trust.kits/v1)
   --feature <name>      Feature environment name (lowercase letters, digits, dashes)
   --tighten             Required by baseline: the baseline may only shrink
   --remote <name>       Remote whose tracking refs base a new branch (default origin)
   --help, -h            Show this help
+
+OUTCOMES AND EXIT CODES
+  passed, skipped  0
+  failed, blocked  1   (an agent can fix it)
+  usage_error      2
+  paused           3   (a usage limit; rerun after it resets)
+  needs_decision   4   (a person must decide)
 
 The trust layer is off unless .dev-trust/trust.yaml exists and enables it.
 init never replaces an existing configuration. check skips a disabled project
@@ -180,7 +204,7 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> | dev-trust run --cwd <project-root> --feature <name> [--changed] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
+const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> [--json] | dev-trust run --cwd <project-root> --feature <name> [--changed] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] | dev-trust verify --cwd <project-root> [--json] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
 
 type trustOptions struct {
 	json    bool
@@ -248,6 +272,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 	if args[0] == "gate" {
 		return runTrustGate(args, stdout)
 	}
+	if args[0] == "verify" {
+		return runTrustVerify(args, stdout)
+	}
 	if args[0] == "pr" {
 		return runTrustPR(args, stdout)
 	}
@@ -261,20 +288,20 @@ func RunTrust(args []string, stdout io.Writer) error {
 		return runTrustSessionHook(args, os.Stdin, stdout)
 	}
 	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
-		return errors.New(trustUsage)
+		return usageError(trustUsage)
 	}
 	opts, ok := parseTrustOptions(args[0], args[3:])
 	if !ok {
-		return errors.New(trustUsage)
+		return usageError(trustUsage)
 	}
 	switch args[0] {
 	case "check", "init", "status", "baseline", "pre-push":
 	case "run":
 		if opts.feature == "" {
-			return errors.New(trustUsage)
+			return usageError(trustUsage)
 		}
 	default:
-		return errors.New(trustUsage)
+		return usageError(trustUsage)
 	}
 	root, err := trustProjectRoot(args[2])
 	if err != nil {
@@ -380,6 +407,7 @@ func runTrustBaseline(root string, opts trustOptions, stdout io.Writer) error {
 
 type trustCheckReport struct {
 	Schema     string            `json:"schema"`
+	Outcome    string            `json:"outcome"`
 	Violations []trust.Violation `json:"violations"`
 }
 
@@ -410,7 +438,7 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 	if !found || !cfg.Enabled {
 		if len(meta) == 0 {
 			if opts.json {
-				return writeTrustCheckJSON(stdout, nil)
+				return writeTrustCheckJSON(stdout, trust.OutcomeSkipped, nil)
 			}
 			_, _ = io.WriteString(stdout, "trust check: skipped (trust layer disabled)\n")
 			return nil
@@ -479,7 +507,7 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 
 func reportTrustCheck(root string, opts trustOptions, stdout io.Writer, blocking []trust.Violation, result trust.BaselineResult) error {
 	if opts.json {
-		if err := writeTrustCheckJSON(stdout, blocking); err != nil {
+		if err := writeTrustCheckJSON(stdout, violationsOutcome(blocking), blocking); err != nil {
 			return err
 		}
 	} else if len(blocking) == 0 {
@@ -501,7 +529,7 @@ func reportTrustCheck(root string, opts trustOptions, stdout io.Writer, blocking
 		}
 	}
 	if len(blocking) > 0 {
-		return fmt.Errorf("trust check: %d guardrail violations; fix them and rerun 'dev-trust check --cwd %s'", len(blocking), root)
+		return withOutcome(violationsOutcome(blocking), fmt.Errorf("trust check: %d guardrail violations; fix them and rerun 'dev-trust check --cwd %s'", len(blocking), root))
 	}
 	return nil
 }
@@ -739,11 +767,11 @@ func baselineTotal(b trust.Baseline) int {
 	return total
 }
 
-func writeTrustCheckJSON(stdout io.Writer, violations []trust.Violation) error {
+func writeTrustCheckJSON(stdout io.Writer, outcome string, violations []trust.Violation) error {
 	if violations == nil {
 		violations = []trust.Violation{}
 	}
-	encoded, err := json.Marshal(trustCheckReport{Schema: "dev-trust.check/v1", Violations: violations})
+	encoded, err := json.Marshal(trustCheckReport{Schema: "dev-trust.check/v1", Outcome: outcome, Violations: violations})
 	if err != nil {
 		return err
 	}

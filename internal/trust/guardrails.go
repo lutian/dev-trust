@@ -65,6 +65,9 @@ type Violation struct {
 	Line    int    `json:"line"`
 	Rule    string `json:"rule"`
 	Message string `json:"message"`
+	// Outcome is paused or needs_decision when an agent cannot fix the
+	// violation itself; empty when it can.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // Validate rejects overrides the engine cannot honor.
