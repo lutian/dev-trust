@@ -76,7 +76,9 @@ COMMANDS
             contract or recordings; each port variable gets a free host
             port; state lives under the git directory)
   run       Run every configured driver against the feature environment and
-            store logs and report.json under the git directory
+            store logs and report.json under the git directory; report.json also
+            records the SHA-256 of the config, feature map, flow files and
+            every artifact (the run manifest)
   kit       Reuse a test base across projects: save copies a working driver
             and its test files into the per-developer kit store
             ($DEV_TRUST_KITS, else $XDG_DATA_HOME or ~/.local/share
@@ -98,7 +100,8 @@ COMMANDS
             .dev-trust/unproven-specs.yaml), the driver results, videos and
             screenshots of drivers with screens (including command drivers with
             ui: true and artifact globs), a clean trust check, and the
-            --risk summary. Videos must decode with ffprobe (FFmpeg on PATH);
+            --risk summary, plus the run manifest; an artifact that changed
+            or vanished after the run, or a run without a manifest, blocks. Videos must decode with ffprobe (FFmpeg on PATH);
             screenshots must decode as images. Missing ffprobe blocks proof. Lists every missing part and writes nothing until
             all are there; then writes EVIDENCE.md under the git directory
   gate      The delivery gate CI runs after the drivers: the latest run of

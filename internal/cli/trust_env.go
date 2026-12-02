@@ -304,6 +304,7 @@ type trustRunReport struct {
 	Interrupted bool                 `json:"interrupted,omitempty"`
 	Artifacts   string               `json:"artifacts"`
 	Results     []trust.DriverResult `json:"results"`
+	Manifest    *trustRunManifest    `json:"manifest,omitempty"`
 }
 
 func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
@@ -441,6 +442,7 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		report.Interrupted = true
 		report.Passed = false
 	}
+	report.Manifest = trustRunManifestFor(root, cfg, drivers, artifacts, report.Results)
 	if err := writeTrustRunReport(artifacts, report); err != nil {
 		return fmt.Errorf("trust run: write report: %w; rerun 'dev-trust run --cwd %s --feature %s'", err, root, feature)
 	}

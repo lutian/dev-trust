@@ -141,6 +141,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 		missing = append(missing, fmt.Sprintf("a trust run of the current commit; the latest run tested %s, not HEAD %s; rerun %s", shortCommit(run.Commit), shortCommit(head), runCommand))
 	default:
 		results = run.Results
+		missing = append(missing, trustManifestGaps(run, runDir, runCommand)...)
 		if !run.Passed {
 			var failed []string
 			for _, r := range run.Results {
@@ -402,6 +403,19 @@ func renderTrustEvidence(feature, commit, specRel string, proofs []trust.SpecPro
 		w("| %s | %s | PASS | %.1fs |", name, r.Kind, r.Seconds)
 	}
 	w("")
+	w("## Run manifest")
+	w("")
+	if run.Manifest != nil {
+		w("| File | SHA-256 |")
+		w("| --- | --- |")
+		for _, d := range run.Manifest.Inputs {
+			w("| `%s` (input) | `%s` |", d.Path, d.SHA256)
+		}
+		for _, d := range run.Manifest.Artifacts {
+			w("| `%s` | `%s` |", d.Path, d.SHA256)
+		}
+		w("")
+	}
 	w("## Bugs found and their lessons")
 	w("")
 	if len(lessons) == 0 {

@@ -70,7 +70,7 @@ func writeRun(t *testing.T, root string, at time.Time, results ...trust.DriverRe
 		}
 	}
 	branch, _ := gitOutput(root, "symbolic-ref", "--short", "-q", "HEAD")
-	encoded, _ := json.Marshal(trustRunReport{Schema: "dev-trust.run/v1", Feature: "ci", Commit: gitRun(t, root, "rev-parse", "HEAD"), Branch: strings.TrimSpace(branch), Passed: passed, Artifacts: dir, Results: results})
+	encoded, _ := json.Marshal(trustRunReport{Manifest: &trustRunManifest{Inputs: []trustFileDigest{}, Artifacts: trustArtifactDigests(dir, results)}, Schema: "dev-trust.run/v1", Feature: "ci", Commit: gitRun(t, root, "rev-parse", "HEAD"), Branch: strings.TrimSpace(branch), Passed: passed, Artifacts: dir, Results: results})
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
