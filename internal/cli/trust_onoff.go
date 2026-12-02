@@ -1,0 +1,146 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/lutian/dev-trust/internal/filemerge"
+	"github.com/lutian/dev-trust/internal/runtime"
+	"github.com/lutian/dev-trust/internal/trust"
+	"github.com/lutian/dev-trust/skills"
+)
+
+const trustOnOffUsage = "usage: dev-trust <on|off> --cwd <project-root>"
+
+var trustEnabledLine = regexp.MustCompile(`(?m)^enabled:[ \t]*(true|false)[ \t]*$`)
+
+// runTrustOnOff switches dev-trust on or off in one project. On enables the
+// config (creating it when missing), installs the project's git hooks, and
+// installs the agent stop hook and skills for every runtime this user has.
+// Off disables the config and removes the git hooks; the user-level agent
+// hooks and skills stay, since other projects may be on, and they do nothing
+// in a project that is off.
+func runTrustOnOff(args []string, stdout io.Writer) error {
+	if len(args) != 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
+		return errors.New(trustOnOffUsage)
+	}
+	root, err := trustProjectRoot(args[2])
+	if err != nil {
+		return err
+	}
+	hooksDir, err := gitHooksDir(root)
+	if err != nil {
+		return err
+	}
+	if args[0] == "off" {
+		return trustOff(root, hooksDir, stdout)
+	}
+	return trustOn(root, hooksDir, stdout)
+}
+
+func trustOn(root, hooksDir string, stdout io.Writer) error {
+	_, found, err := trust.Load(root)
+	if err != nil {
+		return err
+	}
+	if !found {
+		if err := runTrustInit(root, stdout); err != nil {
+			return err
+		}
+	} else if err := setTrustEnabled(root, true); err != nil {
+		return err
+	}
+	if err := installTrustHooks(root, hooksDir, stdout); err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("dev-trust on: find the home directory: %w; set HOME and rerun 'dev-trust on --cwd %s'", err, root)
+	}
+	var agents []string
+	for _, id := range runtime.All() {
+		dir := runtime.GlobalConfigDir(id, home)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		if _, err := installTrustStopHook(home, id); err != nil {
+			return fmt.Errorf("dev-trust on: install the %s stop hook: %w; fix it and rerun 'dev-trust on --cwd %s'", id, err, root)
+		}
+		if err := installTrustSkills(runtime.SkillsDir(id, home)); err != nil {
+			return fmt.Errorf("dev-trust on: install the %s skills: %w; fix it and rerun 'dev-trust on --cwd %s'", id, err, root)
+		}
+		agents = append(agents, string(id))
+	}
+	_, _ = fmt.Fprintf(stdout, "dev-trust: on in %s\n", root)
+	if len(agents) == 0 {
+		_, _ = fmt.Fprintln(stdout, "dev-trust: no agent runtime found (Claude Code, Codex, Cursor); the git hooks and CI still apply")
+	} else {
+		_, _ = fmt.Fprintf(stdout, "dev-trust: stop hook and skills installed for %s\n", strings.Join(agents, ", "))
+	}
+	return nil
+}
+
+func trustOff(root, hooksDir string, stdout io.Writer) error {
+	cfg, found, err := trust.Load(root)
+	if err != nil {
+		return err
+	}
+	if !found || !cfg.Enabled {
+		if err := uninstallTrustHooks(root, hooksDir, io.Discard); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stdout, "dev-trust: already off in %s\n", root)
+		return nil
+	}
+	if err := setTrustEnabled(root, false); err != nil {
+		return err
+	}
+	if err := uninstallTrustHooks(root, hooksDir, stdout); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "dev-trust: off in %s (config, evidence and the user-level agent hooks and skills are kept; they do nothing here while it is off)\n", root)
+	return nil
+}
+
+// setTrustEnabled rewrites only the enabled line of the project config.
+func setTrustEnabled(root string, enabled bool) error {
+	path := trust.ConfigPath(root)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("dev-trust: read %s: %w", trust.ConfigRelPath, err)
+	}
+	if !trustEnabledLine.Match(content) {
+		return fmt.Errorf("dev-trust: %s has no top-level 'enabled: true|false' line; add one and rerun 'dev-trust %s --cwd %s'", trust.ConfigRelPath, map[bool]string{true: "on", false: "off"}[enabled], root)
+	}
+	updated := trustEnabledLine.ReplaceAll(content, []byte(fmt.Sprintf("enabled: %t", enabled)))
+	if _, err := filemerge.WriteFileAtomic(path, updated, 0o644); err != nil {
+		return fmt.Errorf("dev-trust: write %s: %w", trust.ConfigRelPath, err)
+	}
+	return nil
+}
+
+// installTrustSkills writes every shipped skill under dir, replacing the
+// copies a previous install wrote.
+func installTrustSkills(dir string) error {
+	return fs.WalkDir(skills.FS, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || path == "." {
+			return err
+		}
+		content, err := skills.FS.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dir, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		_, err = filemerge.WriteFileAtomic(target, content, 0o644)
+		return err
+	})
+}

@@ -19,6 +19,7 @@ import (
 const trustHelp = `dev-trust — Opt-in agent trust layer for a project
 
 USAGE
+  dev-trust <on|off> --cwd <project-root>
   dev-trust init --cwd <project-root>
   dev-trust status --cwd <project-root>
   dev-trust check --cwd <project-root> [--base-ref <ref>] [--json]
@@ -45,6 +46,13 @@ USAGE
   dev-trust session-hook --agent <codex|cursor>
 
 COMMANDS
+  on        Switch dev-trust on in a project: create .dev-trust/trust.yaml
+            when missing (as init does) or set enabled: true, install the
+            git hooks, and install the agent stop hook and skills for each
+            runtime this user has (Claude Code, Codex, Cursor)
+  off       Switch it off: set enabled: false and remove the git hooks; the
+            config, evidence and user-level agent hooks and skills stay, and
+            do nothing in a project that is off
   init      Create .dev-trust/trust.yaml and record existing violations in
             .dev-trust/guardrails-baseline.txt; mode is legacy when the
             project already has application code, else new
@@ -165,7 +173,7 @@ guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule.
 `
 
-const trustUsage = "usage: dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> | dev-trust run --cwd <project-root> --feature <name> [--changed] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
+const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> | dev-trust run --cwd <project-root> --feature <name> [--changed] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
 
 type trustOptions struct {
 	json    bool
@@ -226,6 +234,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 	}
 	if args[0] == "evidence" {
 		return runTrustEvidence(args, stdout)
+	}
+	if args[0] == "on" || args[0] == "off" {
+		return runTrustOnOff(args, stdout)
 	}
 	if args[0] == "gate" {
 		return runTrustGate(args, stdout)

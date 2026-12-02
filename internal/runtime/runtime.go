@@ -109,3 +109,15 @@ func resolveCodexHome(homeDir string) (string, error) {
 	}
 	return canonical, nil
 }
+
+// SkillsDir is where the runtime reads user-level skills, or "" for an
+// unsupported runtime.
+func SkillsDir(id ID, homeDir string) string {
+	if dir := GlobalConfigDir(id, homeDir); dir != "" {
+		return filepath.Join(dir, "skills")
+	}
+	return ""
+}
+
+// All lists the supported runtimes.
+func All() []ID { return []ID{ClaudeCode, Codex, Cursor} }
