@@ -434,3 +434,25 @@ func TestTrustAgentSessionIDHasALengthCap(t *testing.T) {
 		t.Fatal("a 128-character session id is refused")
 	}
 }
+
+func TestTrustAgentDoesNotResumeWhileNothingOutsideDevTrustChangedSinceInstall(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	log := fakeDeliveryAgentPath(t)
+
+	out, _, err := runAgentCapture(t, "--cwd", root, "--", "cursor-agent", "-p", "install dev-trust")
+
+	if err != nil {
+		t.Fatalf("agent: %v\n%s", err, out)
+	}
+	if n := len(fakeDeliveryAgentRuns(t, log)); n != 1 {
+		t.Fatalf("runs = %d, want the first run and no resume", n)
+	}
+	if !strings.Contains(out, "dev-trust agent: nothing changed outside .dev-trust/ since dev-trust was installed") {
+		t.Fatalf("stdout = %q", out)
+	}
+}

@@ -168,6 +168,16 @@ func runTrustAgent(args []string, stdout io.Writer) error {
 			}
 			return finish(verdict, withOutcome(trust.OutcomeNeedsDecision, fmt.Errorf("dev-trust agent: delivery needs your decision on each reason above; then rerun 'dev-trust verify --cwd %s'", root)))
 		}
+		quiet, err := trustUnchangedSinceInstall(root)
+		if err != nil {
+			return finish(nil, err)
+		}
+		if quiet {
+			if !asJSON {
+				_, _ = fmt.Fprintln(stdout, "dev-trust agent: nothing changed outside .dev-trust/ since dev-trust was installed; delivery is checked from the first change")
+			}
+			return finish(verdict, nil)
+		}
 		if resumes >= maxResumes || !trustVerdictActionable(verdict) || !run.canResume() {
 			if !asJSON {
 				_, _ = fmt.Fprintf(stdout, "dev-trust agent: still blocked after %d resumes\n%s\n", resumes, trustDeliveryReasonList(root, verdict))

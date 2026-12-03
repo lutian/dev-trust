@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -489,10 +490,43 @@ func TestClaudeCodeStopHookIsSilentOnACursorPayload(t *testing.T) {
 	}
 }
 
-func TestTrustStopHookYieldsUntilTheProjectChangesAfterOn(t *testing.T) {
+// commitSkippingHooks commits past the pre-commit hook `on` installs, as a
+// user does when the work was made before or outside the agent.
+func commitSkippingHooks(t *testing.T, root, message string) {
+	t.Helper()
+	for _, args := range [][]string{{"add", "-A"}, {"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--no-verify", "-m", message}} {
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+}
+
+func requireSilentStops(t *testing.T, root, when string) {
+	t.Helper()
+	for _, agent := range []string{"claude-code", "codex"} {
+		if out, err := runStopHook(t, agent, stopPayload(root, when+"-"+agent)); err != nil || out != "" {
+			t.Fatalf("%s %s: out = %q, err = %v; want a silent stop", agent, when, out, err)
+		}
+	}
+	if out, err := runStopHook(t, "cursor", cursorStopPayload(root, when+"-cursor", "completed", "stop")); err != nil || out != "" {
+		t.Fatalf("cursor %s: out = %q, err = %v; want a silent stop", when, out, err)
+	}
+}
+
+func requireBlockedStop(t *testing.T, root, when string) {
+	t.Helper()
+	out, err := runStopHook(t, "claude-code", stopPayload(root, when))
+	if err != nil || !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "feature-map-stale") {
+		t.Fatalf("%s: out = %q, err = %v; want a block naming feature-map-stale", when, out, err)
+	}
+}
+
+func TestTrustStopHookYieldsWhileNothingOutsideDevTrustChangedSinceInstall(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := newTrustGitRoot(t)
 	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
+	commitAll(t, root, "app")
+	writeProjectFile(t, root, "web/wip.ts", "const wip = 1\n")
 	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
 		t.Fatalf("on: %v\n%s", err, out)
 	}
@@ -500,29 +534,46 @@ func TestTrustStopHookYieldsUntilTheProjectChangesAfterOn(t *testing.T) {
 		t.Fatalf("check after on = %q, want the onboarding finding feature-map-stale", out)
 	}
 
-	for _, agent := range []string{"claude-code", "codex"} {
-		if out, err := runStopHook(t, agent, stopPayload(root, "quiet-"+agent)); err != nil || out != "" {
-			t.Fatalf("%s right after on: out = %q, err = %v; want a silent stop", agent, out, err)
-		}
-	}
-	if out, err := runStopHook(t, "cursor", cursorStopPayload(root, "quiet-cursor", "completed", "stop")); err != nil || out != "" {
-		t.Fatalf("cursor right after on: out = %q, err = %v; want a silent stop", out, err)
-	}
+	requireSilentStops(t, root, "after-install")
+	writeProjectFile(t, root, ".dev-trust/architecture.yaml", "layers: []\n")
+	commitSkippingHooks(t, root, "track dev-trust")
+	requireSilentStops(t, root, "after-dev-trust-only-changes")
+
+	writeProjectFile(t, root, "web/wip.ts", "const wip = 2\n")
+	requireBlockedStop(t, root, "after-editing-work")
+	writeProjectFile(t, root, "web/wip.ts", "const wip = 1\n")
+	requireSilentStops(t, root, "after-reverting-the-edit")
 
 	writeProjectFile(t, root, "web/b.ts", "const b = 1\n")
-	out, err := runStopHook(t, "claude-code", stopPayload(root, "changed"))
-	if err != nil || !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "feature-map-stale") {
-		t.Fatalf("after a change: out = %q, err = %v; want a block naming feature-map-stale", out, err)
-	}
-	if err := os.Remove(filepath.Join(root, "web/b.ts")); err != nil {
-		t.Fatal(err)
-	}
-	if out, _ := runStopHook(t, "claude-code", stopPayload(root, "reverted")); !strings.Contains(out, `"decision":"block"`) {
-		t.Fatalf("after reverting the change: out = %q; want the hook to keep blocking once the project changed", out)
-	}
+	commitSkippingHooks(t, root, "new work")
+	requireBlockedStop(t, root, "after-committing-new-work")
 }
 
-func TestTrustStopHookKeepsBlockingWhenOnRunsAgainOnAnEnabledProject(t *testing.T) {
+func TestTrustStopHookYieldsAfterOnRepairsAnInstallThatHasNoRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
+	writeProjectFile(t, root, "landing/index.html", "<p>wip</p>\n")
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	state, err := trustStateDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(state, trustInstallFile)); err != nil {
+		t.Fatal(err)
+	}
+	requireBlockedStop(t, root, "old-install")
+
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on again: %v\n%s", err, out)
+	}
+
+	requireSilentStops(t, root, "after-rerunning-the-install")
+}
+
+func TestTrustStopHookKeepsBlockingWhenOnRunsAgainAfterAChange(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := newTrustGitRoot(t)
 	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
@@ -533,32 +584,13 @@ func TestTrustStopHookKeepsBlockingWhenOnRunsAgainOnAnEnabledProject(t *testing.
 	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
 		t.Fatalf("second on: %v\n%s", err, out)
 	}
+	requireBlockedStop(t, root, "after-on-again")
 
-	out, err := runStopHook(t, "claude-code", stopPayload(root, "rerun"))
-	if err != nil || !strings.Contains(out, `"decision":"block"`) {
-		t.Fatalf("after on ran again: out = %q, err = %v; want a block", out, err)
-	}
-}
-
-func TestTrustStopHookKeepsBlockingWhenTheConfigIsRecreatedAfterTheQuietWindow(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	root := newTrustGitRoot(t)
-	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
-	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
-		t.Fatalf("on: %v\n%s", err, out)
-	}
-	writeProjectFile(t, root, "web/b.ts", "const b = 1\n")
-	if out, _ := runStopHook(t, "claude-code", stopPayload(root, "changed")); !strings.Contains(out, `"decision":"block"`) {
-		t.Fatalf("after a change: out = %q, want a block", out)
-	}
 	if err := os.RemoveAll(filepath.Join(root, ".dev-trust")); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
-		t.Fatalf("on again: %v\n%s", err, out)
+		t.Fatalf("on after deleting the config: %v\n%s", err, out)
 	}
-
-	if out, _ := runStopHook(t, "claude-code", stopPayload(root, "recreated")); !strings.Contains(out, `"decision":"block"`) {
-		t.Fatalf("after recreating the config: out = %q, want a block", out)
-	}
+	requireBlockedStop(t, root, "after-recreating-the-config")
 }

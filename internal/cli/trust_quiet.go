@@ -8,43 +8,45 @@ import (
 	"strings"
 )
 
-// The quiet mark keeps the stop hook from blocking right after `on`: a
-// fresh install still owes onboarding (feature map, architecture), and the
-// install skill leaves that to the user's first real task. While the work
-// tree is exactly what `on` left, the stop hook lets the agent stop. The
-// first change, or `off`, replaces the mark with a tombstone, and a
-// tombstone is never marked again, so recreating the config cannot reopen
-// the window.
+// The install record keeps the stop hook from blocking while the project
+// is what it was when dev-trust was installed: a fresh install still owes
+// onboarding (feature map, architecture), and the install leaves that to
+// the user's first real task. The record identifies every file outside
+// .dev-trust/, the user's uncommitted work included, so only a change made
+// after the install brings the hook back.
 const (
-	trustQuietFile     = "quiet-tree"
-	trustQuietConsumed = "consumed"
+	trustInstallFile = "installed-tree"
+	// trustLegacyQuietFile is the record of an earlier release.
+	trustLegacyQuietFile = "quiet-tree"
 )
 
-// markTrustQuiet records the work tree `on` leaves behind. Only the first
-// `on`, which creates the config, calls it, and it never overwrites a mark
-// or a tombstone.
-func markTrustQuiet(root string) error {
-	path, err := trustQuietPath(root)
+// recordTrustInstall stores the project as `on` leaves it. It never
+// overwrites a record, so running `on` again after a change, even after
+// deleting .dev-trust/, cannot silence the hook; an install made before the
+// record existed gets one on its next `on`.
+func recordTrustInstall(root string) error {
+	path, err := trustInstallPath(root)
 	if err != nil {
 		return err
 	}
+	_ = os.Remove(filepath.Join(filepath.Dir(path), trustLegacyQuietFile))
 	if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
 		return err
 	}
-	id, err := trustWorkTreeID(root)
+	tree, err := trustTreeOutsideDevTrust(root)
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(id+"\n"), 0o644)
+	return os.WriteFile(path, []byte(tree+"\n"), 0o644)
 }
 
-// trustStillQuiet reports whether the work tree is unchanged since `on`. It
-// consumes the mark as soon as the tree differs.
-func trustStillQuiet(root string) (bool, error) {
-	path, err := trustQuietPath(root)
+// trustUnchangedSinceInstall reports whether every file outside .dev-trust/
+// is as it was when dev-trust was installed.
+func trustUnchangedSinceInstall(root string) (bool, error) {
+	path, err := trustInstallPath(root)
 	if err != nil {
 		return false, err
 	}
@@ -55,44 +57,25 @@ func trustStillQuiet(root string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	mark := strings.TrimSpace(string(content))
-	if mark == trustQuietConsumed {
-		return false, nil
-	}
-	id, err := trustWorkTreeID(root)
+	tree, err := trustTreeOutsideDevTrust(root)
 	if err != nil {
 		return false, err
 	}
-	if id == mark {
-		return true, nil
-	}
-	return false, consumeTrustQuiet(root)
+	return tree == strings.TrimSpace(string(content)), nil
 }
 
-// consumeTrustQuiet ends the quiet window for good. `off` calls it too.
-func consumeTrustQuiet(root string) error {
-	path, err := trustQuietPath(root)
-	if err != nil {
-		return err
-	}
-	if _, err := os.Lstat(path); os.IsNotExist(err) {
-		return nil
-	}
-	return os.WriteFile(path, []byte(trustQuietConsumed+"\n"), 0o644)
-}
-
-func trustQuietPath(root string) (string, error) {
+func trustInstallPath(root string) (string, error) {
 	state, err := trustStateDir(root)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(state, trustQuietFile), nil
+	return filepath.Join(state, trustInstallFile), nil
 }
 
-// trustWorkTreeID identifies HEAD plus every tracked and untracked file the
-// project does not ignore. It writes a scratch copy of the index, never the
-// repository's own.
-func trustWorkTreeID(root string) (string, error) {
+// trustTreeOutsideDevTrust hashes every tracked and untracked file the
+// project does not ignore, except .dev-trust/. It writes a scratch copy of
+// the index, never the repository's own.
+func trustTreeOutsideDevTrust(root string) (string, error) {
 	scratch, err := os.MkdirTemp("", "dev-trust-index-")
 	if err != nil {
 		return "", err
@@ -108,7 +91,7 @@ func trustWorkTreeID(root string) (string, error) {
 	}
 	env := append(os.Environ(), "GIT_INDEX_FILE="+index)
 	var tree []byte
-	for _, args := range [][]string{{"add", "--all"}, {"write-tree"}} {
+	for _, args := range [][]string{{"add", "--all"}, {"rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", ".dev-trust"}, {"write-tree"}} {
 		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
@@ -117,6 +100,5 @@ func trustWorkTreeID(root string) (string, error) {
 		}
 		tree = out
 	}
-	head, _ := gitOutput(root, "rev-parse", "--verify", "--quiet", "HEAD")
-	return strings.TrimSpace(strings.TrimSpace(head) + " " + strings.TrimSpace(string(tree))), nil
+	return strings.TrimSpace(string(tree)), nil
 }
