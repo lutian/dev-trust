@@ -130,7 +130,8 @@ var (
 // mentions git push or gh pr. A commit or push with --no-verify is always a
 // hit. cwd is where git aliases are looked up.
 func guardedDelivery(line, cwd string) (guardHit, bool) {
-	if noVerifyPattern.MatchString(line) && pushOrCommitPattern.MatchString(line) {
+	rest, scripts := stripHereDocuments(line)
+	if text := strings.Join(append([]string{rest}, scripts...), "\n"); noVerifyPattern.MatchString(text) && pushOrCommitPattern.MatchString(text) {
 		action := "git commit --no-verify"
 		if hit, ok := guardedDeliveryDepth(line, cwd, 0); ok {
 			action = hit.action + " --no-verify"
@@ -144,6 +145,12 @@ func guardedDelivery(line, cwd string) (guardHit, bool) {
 func guardedDeliveryDepth(line, cwd string, depth int) (guardHit, bool) {
 	if depth > guardMaxDepth {
 		return guardHit{}, false
+	}
+	line, scripts := stripHereDocuments(line)
+	for _, script := range scripts {
+		if hit, ok := guardedDeliveryDepth(script, cwd, depth+1); ok {
+			return hit, true
+		}
 	}
 	commands := shellSimpleCommands(line)
 	aliases := map[string][]string{}
@@ -190,11 +197,11 @@ func guardedDeliveryDepth(line, cwd string, depth int) (guardHit, bool) {
 			if sub, ok := ghDelivers(args); ok {
 				return guardHit{action: "gh " + sub}, true
 			}
-		case program == "git":
+		case program == "git" && !helpRequested(args):
 			if dir, ok := gitDelivers(args, cwd, depth); ok {
 				return guardHit{action: "git push", dir: dir}, true
 			}
-		case program == "gh":
+		case program == "gh" && !helpRequested(args):
 			if sub, ok := ghDelivers(args); ok {
 				return guardHit{action: "gh " + sub}, true
 			}
@@ -587,4 +594,65 @@ func shellSimpleCommands(line string) [][]string {
 	}
 	flushCommand()
 	return commands
+}
+
+// helpRequested reports whether a git or gh command only asks for its help.
+func helpRequested(args []string) bool {
+	for _, arg := range args {
+		if arg == "--help" || arg == "-h" {
+			return true
+		}
+	}
+	return false
+}
+
+// hereDocumentStart is a here-document operator (<<WORD, <<-WORD, quoted or
+// not), not a here-string (<<<).
+var hereDocumentStart = regexp.MustCompile(`(^|[^<])<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)['"]?`)
+
+// stripHereDocuments removes the bodies of here-documents from a command
+// line, so text written to a file (cat > f <<EOF) is not read as commands.
+// The body of a here-document fed to a shell (sh, bash, zsh, dash, ksh) is
+// a script that shell runs: it is returned to be checked too. A body fed to
+// an interpreter (python -, node, ...) is returned when it mentions a
+// delivery, as a one-liner would be.
+func stripHereDocuments(line string) (string, []string) {
+	lines := strings.Split(line, "\n")
+	var kept, scripts []string
+	for i := 0; i < len(lines); i++ {
+		current := lines[i]
+		kept = append(kept, current)
+		matches := hereDocumentStart.FindAllStringSubmatchIndex(current, -1)
+		for _, m := range matches {
+			tabs := current[m[4]:m[5]] == "-"
+			delimiter := current[m[8]:m[9]]
+			var body []string
+			for i++; i < len(lines); i++ {
+				candidate := lines[i]
+				if tabs {
+					candidate = strings.TrimLeft(candidate, "\t")
+				}
+				if candidate == delimiter {
+					break
+				}
+				body = append(body, lines[i])
+			}
+			commands := shellSimpleCommands(current[:m[1]])
+			if len(commands) == 0 {
+				continue
+			}
+			words, _ := stripCommandPrefix(commands[len(commands)-1])
+			if len(words) == 0 {
+				continue
+			}
+			text := strings.Join(body, "\n")
+			switch program := filepath.Base(words[0]); {
+			case program == "sh" || program == "bash" || program == "zsh" || program == "dash" || program == "ksh":
+				scripts = append(scripts, text)
+			case interpreterProgram(program) && interpreterDelivery.MatchString(text):
+				scripts = append(scripts, "git push")
+			}
+		}
+	}
+	return strings.Join(kept, "\n"), scripts
 }

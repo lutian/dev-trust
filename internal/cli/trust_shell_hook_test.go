@@ -270,3 +270,30 @@ func violationsWithRule(violations []map[string]any, rule string) []map[string]a
 	}
 	return out
 }
+
+// L42: writing a file whose text mentions a delivery command, or asking for
+// help, is not a delivery; a here-document fed to a shell still is.
+func TestTrustShellHookAllowsHereDocumentsAndHelpThatOnlyMentionDelivery(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root, _, _ := blockedUntilEvidence(t)
+	for _, command := range []string{
+		"cat > deploy.sh <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF",
+		"tee notes.md <<EOF\nOpen it with gh pr create --fill\nEOF",
+		"git commit -F - <<'EOF'\ndocs: explain git push\nEOF",
+		"git push --help",
+		"gh pr create --help",
+	} {
+		if got := runShellHook(t, shellHookPayload(root, command)); got["permission"] != "allow" {
+			t.Fatalf("%q: %v, want allow", command, got)
+		}
+	}
+	for _, command := range []string{
+		"bash <<'EOF'\ngit push origin main\nEOF",
+		"sh <<EOF\necho hi\ngh pr merge 3\nEOF",
+		"cat > x.sh <<'EOF'\necho hi\nEOF\ngit push",
+	} {
+		if got := runShellHook(t, shellHookPayload(root, command)); got["permission"] != "deny" {
+			t.Fatalf("%q: %v, want deny", command, got)
+		}
+	}
+}

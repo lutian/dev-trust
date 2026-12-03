@@ -44,7 +44,7 @@ var agentUsageLimitPattern = regexp.MustCompile(`(?i)you['’]?ve hit your [^.\n
 
 // agentSessionIDPattern is a session id the wrapper passes back to an agent:
 // it cannot start with "-", so it is never read as an option.
-var agentSessionIDPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_-]{7,}$`)
+var agentSessionIDPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_-]{7,127}$`)
 
 // codexHeaderSessionPattern is the session line of the header codex exec
 // prints to stderr before any model output when it does not print JSON.

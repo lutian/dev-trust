@@ -233,4 +233,9 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
   - **Checks:** each item was RED first. Parent spot check passes.
   - **Risk:** items 2 and 3.
   - **Next:** a limited recheck of the L40 blocker.
+- L42 (2026-12-03) — Recheck of be1fe4c: the L40 blocker is closed (27 probes; ids with `=`, spaces, unicode or dashes; later events, fake headers and user `--resume` forms). Guard false positives fixed inline, each with a RED test first:
+  - A here-document's body is no longer read as commands. Only a body fed to sh, bash, zsh, dash or ksh is checked as a script, and an interpreter body is checked when it mentions delivery.
+  - `git ... --help`/`-h` and `gh ... --help` are allowed.
+  - Session ids are capped at 128 characters.
+  - Still denied by design: `git push --dry-run` and `python -c 'print("git push")'`.
 

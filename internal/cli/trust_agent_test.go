@@ -425,3 +425,12 @@ func TestTrustAgentJSONKeepsStdoutForTheVerdict(t *testing.T) {
 		t.Fatalf("verdict %v (%v); stderr %q, want the agent's text there", got, err, stderr)
 	}
 }
+
+func TestTrustAgentSessionIDHasALengthCap(t *testing.T) {
+	if agentSessionIDPattern.MatchString(strings.Repeat("a", 129)) {
+		t.Fatal("a 129-character session id is accepted")
+	}
+	if !agentSessionIDPattern.MatchString(strings.Repeat("a", 128)) {
+		t.Fatal("a 128-character session id is refused")
+	}
+}
