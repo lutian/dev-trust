@@ -63,6 +63,11 @@ type EvalRequest struct {
 	// merge, so candidates get every file the merged rules point to.
 	mergeFrom    string
 	mergeRenames map[string]string
+	// Models, when set, are the candidates' distinct models (one per
+	// candidate) and switch on the scored eval: a fresh exam with
+	// executable checks each iteration, a 0-10 score per candidate, and
+	// evidence per iteration and candidate. Model then runs the coordinator.
+	Models []string
 }
 
 // EvalReport is what RunEval found.
@@ -83,6 +88,10 @@ type EvalReport struct {
 	// RenamedFrom is the taken name a new skill had before it got a free
 	// one (already written to its SKILL.md).
 	RenamedFrom string
+	// Evidence is the scored evidence of every iteration and candidate, and
+	// Report the project-relative eval report holding it (scored evals).
+	Evidence []EvalEvidence
+	Report   string
 }
 
 // EvalRecord is the stored outcome for a skill; ContentHash ties a pass to
@@ -105,6 +114,13 @@ type EvalRecord struct {
 	MergedInto  string `json:"merged_into,omitempty"`
 	MergeReason string `json:"merge_reason,omitempty"`
 	TargetHash  string `json:"target_hash,omitempty"`
+	// A paused scored eval keeps its models, the exams of the iteration to
+	// rerun, the hash of every exam used so far (an exam is never reused),
+	// and the evidence of the iterations already done.
+	Models     []string       `json:"models,omitempty"`
+	Exams      []EvalExam     `json:"exams,omitempty"`
+	ExamHashes []string       `json:"exam_hashes,omitempty"`
+	Evidence   []EvalEvidence `json:"evidence,omitempty"`
 }
 
 // SkillContentHash identifies one version of a SKILL.md.
@@ -166,6 +182,9 @@ type EvalCriterion struct {
 	Text string `json:"text"`
 	// Task is the project-relative task file the criterion belongs to.
 	Task string `json:"task,omitempty"`
+	// Check is the shell command that proves the criterion in a
+	// candidate's workspace: it passes only when the command exits 0.
+	Check string `json:"check,omitempty"`
 }
 
 // evalTask is one task an eval proves the skill on, with its exam.
@@ -185,6 +204,9 @@ func projectRel(root, p string) string {
 type evalCandidate struct {
 	result AgentResult
 	diff   string
+	model  string
+	prompt string
+	checks []EvalCheckResult
 }
 
 type evalVerdict struct {
@@ -202,6 +224,13 @@ type evalVerdict struct {
 // in their own worktrees, has a judge score them, and revises the skill
 // until it passes or the iterations run out.
 func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalReport, error) {
+	scored := len(req.Models) > 0
+	if scored {
+		if err := (EvalSettings{Models: req.Models}).RequireModels(); err != nil {
+			return EvalReport{}, err
+		}
+		req.Candidates = len(req.Models)
+	}
 	if req.Candidates < 1 || req.Candidates > MaxEvalAgents || req.Iterations < 1 || req.Iterations > MaxEvalIterations {
 		return EvalReport{}, fmt.Errorf("candidates must be between 1 and %d and iterations between 1 and %d, got %d and %d", MaxEvalAgents, MaxEvalIterations, req.Candidates, req.Iterations)
 	}
@@ -242,7 +271,8 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		return nil
 	}
 	resumed := false
-	if previous, found, err := ReadEvalRecord(req.RecordDir, name); err == nil && found && previous.Status == EvalPaused && previous.ContentHash == hash && len(previous.Exam) > 0 {
+	var sc scoredState
+	if previous, found, err := ReadEvalRecord(req.RecordDir, name); err == nil && found && previous.Status == EvalPaused && previous.ContentHash == hash && (len(previous.Exam) > 0 || (scored && sameModels(previous.Models, req.Models))) {
 		if previous.MergedInto == "" || mergeTargetUnchanged(req.Root, previous) {
 			resumed = true
 			if previous.MergedInto != "" {
@@ -251,6 +281,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 				}
 			}
 			examDoc.Criteria, start = previous.Exam, previous.ResumeIteration
+			sc = scoredState{exams: previous.Exams, hashes: previous.ExamHashes, evidence: previous.Evidence}
 			if previous.Revision != "" {
 				current, revised = []byte(previous.Revision), true
 			}
@@ -265,7 +296,17 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		if revised {
 			paused.Revision = string(current)
 		}
-		return EvalReport{Status: EvalPaused, Iterations: iteration, Detail: reason, MergedInto: merge.into, MergeReason: merge.why}, writeEvalRecord(req.RecordDir, paused)
+		report := EvalReport{Status: EvalPaused, Iterations: iteration, Detail: reason, MergedInto: merge.into, MergeReason: merge.why}
+		// Only a pause inside the iterations resumes a scored eval; one in
+		// the dedupe or the merge starts over.
+		if scored && iteration >= 1 {
+			paused.Models, paused.Exams, paused.ExamHashes, paused.Evidence = req.Models, sc.exams, sc.hashes, sc.evidence
+			if err := writeEvalEvidence(req, name, EvalPaused, iteration, sc.evidence); err != nil {
+				return EvalReport{}, err
+			}
+			report.Evidence, report.Report = sc.evidence, EvalReportRelPath(name)
+		}
+		return report, writeEvalRecord(req.RecordDir, paused)
 	}
 
 	if !resumed {
@@ -312,6 +353,53 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 			}
 			tasks = append(tasks, evalTask{rel: projectRel(req.Root, old), body: body})
 		}
+	}
+	passed := func(iteration int) (EvalReport, error) {
+		if revised {
+			if err := os.WriteFile(targetFile, current, 0o644); err != nil {
+				return EvalReport{}, fmt.Errorf("write the passing revision of the skill: %w", err)
+			}
+		}
+		report := EvalReport{Status: EvalPassed, Iterations: iteration, Revised: revised, MergedInto: merge.into, MergeReason: merge.why, OldTaskMissing: oldTaskMissing, RenamedFrom: renamedFrom}
+		if scored {
+			if err := writeEvalEvidence(req, name, EvalPassed, iteration, sc.evidence); err != nil {
+				return EvalReport{}, err
+			}
+			report.Evidence, report.Report = sc.evidence, EvalReportRelPath(name)
+		}
+		if err := writeEvalRecord(req.RecordDir, EvalRecord{Skill: targetName, ContentHash: SkillContentHash(current), Status: EvalPassed, Iterations: iteration, Models: req.Models}); err != nil {
+			return EvalReport{}, err
+		}
+		if merge.into != "" {
+			// Only one skill may solve a problem: the merged-away one goes,
+			// after its supporting files join the skill it was merged into.
+			if err := copySupportingFiles(req.Skill, target.Skill, merge.renames); err != nil {
+				return EvalReport{}, fmt.Errorf("move the files of %s into %s: %w; %s was kept", req.Skill, merge.into, err, req.Skill)
+			}
+			if err := os.RemoveAll(req.Skill); err != nil {
+				return EvalReport{}, fmt.Errorf("remove %s after merging it into %s: %w", req.Skill, merge.into, err)
+			}
+			if err := os.Remove(evalRecordPath(req.RecordDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return EvalReport{}, fmt.Errorf("remove the record of %s after merging it: %w", name, err)
+			}
+		}
+		return report, nil
+	}
+	needsDecision := func(detail string) (EvalReport, error) {
+		report := EvalReport{Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail, MergedInto: merge.into, MergeReason: merge.why, OldTaskMissing: oldTaskMissing}
+		if scored {
+			if err := writeEvalEvidence(req, name, EvalNeedsDecision, req.Iterations, sc.evidence); err != nil {
+				return EvalReport{}, err
+			}
+			report.Evidence, report.Report = sc.evidence, EvalReportRelPath(name)
+		}
+		return report, writeEvalRecord(req.RecordDir, record(EvalNeedsDecision, req.Iterations, detail))
+	}
+	if scored {
+		loop := scoredLoop{req: req, target: target, name: name, targetName: targetName, tasks: tasks, start: start, agents: agents, state: &sc,
+			current: func() []byte { return current }, revise: func(next []byte) { current, revised = next, true },
+			pause: pause, passed: passed, needsDecision: needsDecision}
+		return loop.run(ctx)
 	}
 	for _, c := range examDoc.Criteria {
 		for k := range tasks {
@@ -366,7 +454,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 	for iteration := start; iteration <= req.Iterations; iteration++ {
 		runs := make([][]evalCandidate, len(tasks))
 		for k, t := range tasks {
-			candidates, err := runEvalCandidates(ctx, target, targetName, current, string(t.body), filepath.Join(runDir, fmt.Sprintf("iteration-%d", iteration), fmt.Sprintf("task-%d", k+1)), agents)
+			candidates, err := runEvalCandidates(ctx, target, targetName, current, string(t.body), filepath.Join(runDir, fmt.Sprintf("iteration-%d", iteration), fmt.Sprintf("task-%d", k+1)), agents, nil)
 			if err != nil {
 				return EvalReport{}, err
 			}
@@ -431,29 +519,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 			}
 		}
 		if len(failures) == 0 {
-			if revised {
-				if err := os.WriteFile(targetFile, current, 0o644); err != nil {
-					return EvalReport{}, fmt.Errorf("write the passing revision of the skill: %w", err)
-				}
-			}
-			report := EvalReport{Status: EvalPassed, Iterations: iteration, Revised: revised, MergedInto: merge.into, MergeReason: merge.why, OldTaskMissing: oldTaskMissing, RenamedFrom: renamedFrom}
-			if err := writeEvalRecord(req.RecordDir, EvalRecord{Skill: targetName, ContentHash: SkillContentHash(current), Status: EvalPassed, Iterations: iteration}); err != nil {
-				return EvalReport{}, err
-			}
-			if merge.into != "" {
-				// Only one skill may solve a problem: the merged-away one goes,
-				// after its supporting files join the skill it was merged into.
-				if err := copySupportingFiles(req.Skill, target.Skill, merge.renames); err != nil {
-					return EvalReport{}, fmt.Errorf("move the files of %s into %s: %w; %s was kept", req.Skill, merge.into, err, req.Skill)
-				}
-				if err := os.RemoveAll(req.Skill); err != nil {
-					return EvalReport{}, fmt.Errorf("remove %s after merging it into %s: %w", req.Skill, merge.into, err)
-				}
-				if err := os.Remove(evalRecordPath(req.RecordDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return EvalReport{}, fmt.Errorf("remove the record of %s after merging it: %w", name, err)
-				}
-			}
-			return report, nil
+			return passed(iteration)
 		}
 		if iteration == req.Iterations {
 			break
@@ -476,21 +542,31 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		}
 		current, revised = []byte(next), true
 	}
-	detail := strings.Join(failures, "\n")
-	report := EvalReport{Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail, MergedInto: merge.into, MergeReason: merge.why, OldTaskMissing: oldTaskMissing}
-	return report, writeEvalRecord(req.RecordDir, record(EvalNeedsDecision, req.Iterations, detail))
+	return needsDecision(strings.Join(failures, "\n"))
 }
 
 func stoppedEval(cause error) error {
 	return fmt.Errorf("the eval was stopped (%v); the stored record is unchanged, rerun the same command to resume", cause)
 }
 
-func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill []byte, task, dir string, agents AgentRunner) ([]evalCandidate, error) {
+// scoredCandidates give each candidate of a scored eval its own model and
+// the exam's checks, run in its workspace once it is done.
+type scoredCandidates struct {
+	models []string
+	checks []EvalCriterion
+}
+
+func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill []byte, task, dir string, agents AgentRunner, scored *scoredCandidates) ([]evalCandidate, error) {
 	dirs := make([]string, req.Candidates)
 	bases := make([]string, req.Candidates)
 	defer func() {
 		for _, d := range dirs {
-			if d != "" {
+			if d == "" {
+				continue
+			}
+			if scored != nil {
+				_ = os.RemoveAll(d)
+			} else {
 				_ = RemoveWorktree(context.Background(), req.Root, d)
 			}
 		}
@@ -500,7 +576,13 @@ func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill 
 		if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
 			return nil, err
 		}
-		if err := AddWorktree(ctx, req.Root, wt, "HEAD"); err != nil {
+		// A scored candidate works in its own copy of the project, so
+		// nothing it does reaches the project's repository.
+		if scored != nil {
+			if err := cloneProject(ctx, req.Root, wt); err != nil {
+				return nil, err
+			}
+		} else if err := AddWorktree(ctx, req.Root, wt, "HEAD"); err != nil {
 			return nil, err
 		}
 		dirs[i] = wt
@@ -514,13 +596,18 @@ func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill 
 		bases[i] = base
 	}
 	results := make([]evalCandidate, len(dirs))
+	prompt := "ROLE: candidate\n" +
+		"You are working in a git worktree of this project. Use the skill " + name + " to do the task below. When you are done, reply with a short summary of what you did.\n\n## Task\n\n" + task
 	var wg sync.WaitGroup
 	for i, wt := range dirs {
+		results[i].model, results[i].prompt = req.Model, prompt
+		if scored != nil {
+			results[i].model = scored.models[i]
+		}
 		wg.Add(1)
 		go func(i int, wt string) {
 			defer wg.Done()
-			results[i].result = agents.Run(ctx, AgentRun{Dir: wt, Model: req.Model, Skill: name, Tools: EvalCandidateTools, Timeout: req.CandidateTimeout, Prompt: "ROLE: candidate\n" +
-				"You are working in a git worktree of this project. Use the skill " + name + " to do the task below. When you are done, reply with a short summary of what you did.\n\n## Task\n\n" + task})
+			results[i].result = agents.Run(ctx, AgentRun{Dir: wt, Model: results[i].model, Skill: name, Tools: EvalCandidateTools, Timeout: req.CandidateTimeout, Prompt: prompt})
 		}(i, wt)
 	}
 	wg.Wait()
@@ -533,6 +620,9 @@ func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill 
 			return nil, err
 		}
 		results[i].diff = diff
+		if scored != nil {
+			results[i].checks = runEvalChecks(ctx, wt, scored.checks)
+		}
 	}
 	return results, nil
 }

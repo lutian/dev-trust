@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -15,7 +16,7 @@ import (
 	"github.com/lutian/dev-trust/internal/trust"
 )
 
-const trustEvalUsage = "usage: dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> [--candidates 1-3] [--iterations 1-3] [--model <model>] [--agent claude-code|cursor|codex] [--json]"
+const trustEvalUsage = "usage: dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> [--iterations 1-3] [--agent claude-code|cursor|codex] [--json] | dev-trust eval --cwd <project-root> --resume [--json]; three candidates run the models in eval.models of .dev-trust/trust.yaml (eval.agent is the command template, {model} the model)"
 
 const trustEvalSchema = "dev-trust.eval-result/v1"
 
@@ -33,22 +34,82 @@ type trustEvalResult struct {
 	RenamedFrom string `json:"renamed_from,omitempty"`
 	Detail      string `json:"detail,omitempty"`
 	Error       string `json:"error,omitempty"`
+	// Models are the candidates' models, Report the scored eval report and
+	// Evidence its score, checks and transcript per iteration and candidate.
+	Models   []string             `json:"models,omitempty"`
+	Report   string               `json:"report,omitempty"`
+	Evidence []trust.EvalEvidence `json:"evidence,omitempty"`
 }
 
 // trustAgents runs the eval's headless agents; tests replace it.
 var trustAgents trust.AgentRunner = trust.NewClaudeRunner()
 
 type trustEvalOptions struct {
-	cwd, skill, task, model, agent string
-	candidates, iterations         int
-	json                           bool
+	cwd, skill, task, agent string
+	iterations              int
+	json, resume            bool
+	// models are the candidates' models, read from the configuration.
+	models []string
+}
+
+// trustEvalResume is what a paused eval leaves for 'dev-trust eval --resume'.
+type trustEvalResume struct {
+	Schema     string `json:"schema"`
+	Skill      string `json:"skill"`
+	Task       string `json:"task"`
+	Iterations int    `json:"iterations"`
+	Agent      string `json:"agent,omitempty"`
+}
+
+const trustEvalResumeSchema = "dev-trust.eval-resume/v1"
+
+func readTrustEvalResume(root string) (trustEvalResume, error) {
+	var state trustEvalResume
+	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(trust.EvalResumeRelPath)))
+	if err == nil {
+		err = json.Unmarshal(content, &state)
+	}
+	if err != nil || state.Skill == "" || state.Task == "" {
+		return state, fmt.Errorf("trust eval: no paused eval to resume in %s; run 'dev-trust eval --cwd %s --skill <skill-folder> --task <task-file>'", trust.EvalResumeRelPath, root)
+	}
+	if state.Iterations < 1 || state.Iterations > trust.MaxEvalIterations {
+		state.Iterations = trust.MaxEvalIterations
+	}
+	return state, nil
+}
+
+// keepTrustEvalResume writes the resume state of a paused eval, and removes
+// the state of this skill once its eval ends another way.
+func keepTrustEvalResume(root string, opts trustEvalOptions, paused bool) error {
+	target := filepath.Join(root, filepath.FromSlash(trust.EvalResumeRelPath))
+	if !paused {
+		if current, err := readTrustEvalResume(root); err == nil && path.Clean(current.Skill) == path.Clean(filepath.ToSlash(opts.skill)) {
+			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("trust eval: remove %s: %w", trust.EvalResumeRelPath, err)
+			}
+		}
+		return nil
+	}
+	encoded, _ := json.MarshalIndent(trustEvalResume{Schema: trustEvalResumeSchema, Skill: filepath.ToSlash(opts.skill), Task: filepath.ToSlash(opts.task), Iterations: opts.iterations, Agent: opts.agent}, "", "  ")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return fmt.Errorf("trust eval: write %s: %w", trust.EvalResumeRelPath, err)
+	}
+	if err := os.WriteFile(target, append(encoded, '\n'), 0o644); err != nil {
+		return fmt.Errorf("trust eval: write %s: %w", trust.EvalResumeRelPath, err)
+	}
+	return nil
 }
 
 func parseTrustEvalOptions(args []string) (trustEvalOptions, bool) {
-	opts := trustEvalOptions{candidates: trust.MaxEvalAgents, iterations: trust.MaxEvalIterations}
+	opts := trustEvalOptions{iterations: trust.MaxEvalIterations}
 	for i := 0; i < len(args); i += 2 {
 		if args[i] == "--json" && !opts.json {
 			opts.json = true
+			i--
+			continue
+		}
+		if args[i] == "--resume" && !opts.resume {
+			opts.resume = true
 			i--
 			continue
 		}
@@ -63,30 +124,23 @@ func parseTrustEvalOptions(args []string) (trustEvalOptions, bool) {
 			opts.skill = value
 		case "--task":
 			opts.task = value
-		case "--model":
-			opts.model = value
 		case "--agent":
 			if value != "claude-code" && value != "cursor" && value != "codex" {
 				return opts, false
 			}
 			opts.agent = value
-		case "--candidates", "--iterations":
+		case "--iterations":
 			n, err := strconv.Atoi(value)
-			limit := trust.MaxEvalIterations
-			if args[i] == "--candidates" {
-				limit = trust.MaxEvalAgents
-			}
-			if err != nil || n < 1 || n > limit {
+			if err != nil || n < 1 || n > trust.MaxEvalIterations {
 				return opts, false
 			}
-			if args[i] == "--candidates" {
-				opts.candidates = n
-			} else {
-				opts.iterations = n
-			}
+			opts.iterations = n
 		default:
 			return opts, false
 		}
+	}
+	if opts.resume {
+		return opts, strings.TrimSpace(opts.cwd) != "" && opts.skill == "" && opts.task == ""
 	}
 	return opts, strings.TrimSpace(opts.cwd) != "" && strings.TrimSpace(opts.skill) != "" && strings.TrimSpace(opts.task) != ""
 }
@@ -103,11 +157,7 @@ func trustEvalRerunCommand(root string, opts trustEvalOptions) string {
 		return fmt.Sprintf("'dev-trust eval --cwd %s --skill %s --task %s'", root, opts.skill, opts.task)
 	}
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
-	command := fmt.Sprintf("dev-trust eval --cwd %s --skill %s --task %s --candidates %d --iterations %d", quote(root), quote(opts.skill), quote(opts.task), opts.candidates, opts.iterations)
-	if opts.model != "" {
-		command += " --model " + quote(opts.model)
-	}
-	command += " --agent codex"
+	command := fmt.Sprintf("dev-trust eval --cwd %s --skill %s --task %s --iterations %d --agent codex", quote(root), quote(opts.skill), quote(opts.task), opts.iterations)
 	return command
 }
 
@@ -117,12 +167,13 @@ func runTrustEval(args []string, stdout io.Writer) error {
 		return usageError(trustEvalUsage, args)
 	}
 	if !opts.json {
-		_, err := evalTrustSkill(opts, stdout)
+		_, err := evalTrustSkill(&opts, stdout)
 		return err
 	}
-	report, err := evalTrustSkill(opts, io.Discard)
+	report, err := evalTrustSkill(&opts, io.Discard)
 	result := trustEvalResult{Schema: trustEvalSchema, Outcome: errorOutcome(err), Skill: filepath.Base(filepath.Clean(opts.skill)), Status: string(report.Status),
-		Iterations: report.Iterations, Candidates: opts.candidates, Revised: report.Revised, MergedInto: report.MergedInto, MergeReason: report.MergeReason, RenamedFrom: report.RenamedFrom, Detail: report.Detail}
+		Iterations: report.Iterations, Candidates: len(opts.models), Revised: report.Revised, MergedInto: report.MergedInto, MergeReason: report.MergeReason, RenamedFrom: report.RenamedFrom, Detail: report.Detail,
+		Models: opts.models, Report: report.Report, Evidence: report.Evidence}
 	if err != nil {
 		result.Error = err.Error()
 	}
@@ -132,12 +183,22 @@ func runTrustEval(args []string, stdout io.Writer) error {
 
 // evalTrustSkill runs the eval, prints its human report to stdout, and
 // returns an error tagged paused or needs_decision when it did not pass.
-func evalTrustSkill(opts trustEvalOptions, stdout io.Writer) (trust.EvalReport, error) {
+func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport, error) {
 	root, err := trustProjectRoot(opts.cwd)
 	if err != nil {
 		return trust.EvalReport{}, err
 	}
-	rerun := trustEvalRerunCommand(root, opts)
+	if opts.resume {
+		state, err := readTrustEvalResume(root)
+		if err != nil {
+			return trust.EvalReport{}, err
+		}
+		opts.skill, opts.task, opts.iterations = state.Skill, state.Task, state.Iterations
+		if opts.agent == "" {
+			opts.agent = state.Agent
+		}
+	}
+	rerun := trustEvalRerunCommand(root, *opts)
 	inRoot := func(p string) string {
 		if filepath.IsAbs(p) {
 			return p
@@ -154,24 +215,42 @@ func evalTrustSkill(opts trustEvalOptions, stdout io.Writer) (trust.EvalReport, 
 	if err != nil {
 		return trust.EvalReport{}, err
 	}
+	if err := cfg.Eval.RequireModels(); err != nil {
+		return trust.EvalReport{}, fmt.Errorf("trust eval: %w; then rerun %s", err, rerun)
+	}
+	opts.models = cfg.Eval.Models
 	skillTasks := map[string]string{}
 	for _, e := range cfg.SkillEvals {
 		skillTasks[path.Clean(e.Skill)] = inRoot(e.Task)
 	}
-	runner, err := selectTrustEvalRunner(opts.agent, os.Getenv("CURSOR_AGENT"), os.Getenv("CODEX_THREAD_ID"), trustAgents)
-	if err != nil {
+	var runner trust.AgentRunner
+	if len(cfg.Eval.Agent) > 0 {
+		if opts.agent != "" {
+			return trust.EvalReport{}, usageProblem(trustEvalUsage, []string{"eval"}, fmt.Sprintf("--agent %s and eval.agent in %s both choose the agent; drop one", opts.agent, trust.ConfigRelPath))
+		}
+		if runner, err = trust.NewCommandRunner(cfg.Eval); err != nil {
+			return trust.EvalReport{}, fmt.Errorf("trust eval: %w; fix %s and rerun %s", err, trust.ConfigRelPath, rerun)
+		}
+	} else if runner, err = selectTrustEvalRunner(opts.agent, os.Getenv("CURSOR_AGENT"), os.Getenv("CODEX_THREAD_ID"), trustAgents); err != nil {
 		return trust.EvalReport{}, err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	name := filepath.Base(inRoot(opts.skill))
-	_, _ = fmt.Fprintf(stdout, "trust eval: %s with %s, up to %s\n", name, plural(opts.candidates, "candidate"), plural(opts.iterations, "iteration"))
+	candidates := len(opts.models)
+	_, _ = fmt.Fprintf(stdout, "trust eval: %s with %s (%s), up to %s\n", name, plural(candidates, "candidate"), strings.Join(opts.models, ", "), plural(opts.iterations, "iteration"))
 	report, err := trust.RunEval(ctx, trust.EvalRequest{
 		Root: root, Skill: inRoot(opts.skill), Task: inRoot(opts.task),
-		Candidates: opts.candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: opts.model, SkillTasks: skillTasks,
+		Candidates: candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: cfg.Eval.CoordinatorModel(), Models: opts.models, SkillTasks: skillTasks,
 	}, runner)
 	if err != nil {
 		return trust.EvalReport{}, fmt.Errorf("trust eval: %w; rerun %s", err, rerun)
+	}
+	if err := keepTrustEvalResume(root, *opts, report.Status == trust.EvalPaused); err != nil {
+		return report, err
+	}
+	if report.Report != "" {
+		_, _ = fmt.Fprintf(stdout, "trust eval: scored evidence in %s and %s\n", report.Report, path.Join(path.Dir(report.Report), "EVIDENCE.md"))
 	}
 	switch report.Status {
 	case trust.EvalPassed:
@@ -180,7 +259,7 @@ func evalTrustSkill(opts trustEvalOptions, stdout io.Writer) (trust.EvalReport, 
 			if old, found := cfg.SkillEvalFor(report.MergedInto); found && path.Clean(old.Task) != path.Clean(filepath.ToSlash(opts.task)) {
 				proven = fmt.Sprintf(" on %s and %s, the task of %s,", filepath.ToSlash(opts.task), old.Task, report.MergedInto)
 			}
-			_, _ = fmt.Fprintf(stdout, "trust eval: %s does the same job as %s (%s); merged into it, the merge passed in %s (%s)%s and %s was removed; review %s before you commit it\n", name, report.MergedInto, report.MergeReason, plural(report.Iterations, "iteration"), plural(opts.candidates, "candidate"), proven, opts.skill, path.Join(report.MergedInto, trust.SkillFileName))
+			_, _ = fmt.Fprintf(stdout, "trust eval: %s does the same job as %s (%s); merged into it, the merge passed in %s (%s)%s and %s was removed; review %s before you commit it\n", name, report.MergedInto, report.MergeReason, plural(report.Iterations, "iteration"), plural(candidates, "candidate"), proven, opts.skill, path.Join(report.MergedInto, trust.SkillFileName))
 			if report.OldTaskMissing {
 				_, _ = fmt.Fprintf(stdout, "trust eval: %s has no skill_evals task in %s, so only %s proved the merge; add its task so a later merge also proves the bug it was made for\n", report.MergedInto, trust.ConfigRelPath, filepath.ToSlash(opts.task))
 			}
@@ -190,13 +269,13 @@ func evalTrustSkill(opts trustEvalOptions, stdout io.Writer) (trust.EvalReport, 
 			newName, _ := trust.SkillName(filepath.Join(inRoot(opts.skill), trust.SkillFileName))
 			_, _ = fmt.Fprintf(stdout, "trust eval: the name %s is taken by another skill, so %s is now named %s\n", report.RenamedFrom, opts.skill, newName)
 		}
-		_, _ = fmt.Fprintf(stdout, "trust eval: %s passed in %s (%s)\n", name, plural(report.Iterations, "iteration"), plural(opts.candidates, "candidate"))
+		_, _ = fmt.Fprintf(stdout, "trust eval: %s passed in %s (%s)\n", name, plural(report.Iterations, "iteration"), plural(candidates, "candidate"))
 		if report.Revised {
 			_, _ = fmt.Fprintf(stdout, "trust eval: the passing skill is a revision, written to %s; review the change before you commit it\n", filepath.Join(opts.skill, "SKILL.md"))
 		}
 		return report, nil
 	case trust.EvalPaused:
-		return report, withOutcome(trust.OutcomePaused, fmt.Errorf("trust eval: paused by the usage limit (%s); rerun %s after it resets", report.Detail, rerun))
+		return report, withOutcome(trust.OutcomePaused, fmt.Errorf("trust eval: paused by the usage limit (%s); nothing is approved while it is paused; rerun 'dev-trust eval --cwd %s --resume' after it resets", report.Detail, root))
 	case trust.EvalNeedsDecision:
 		if report.MergedInto != "" {
 			_, _ = fmt.Fprintf(stdout, "%s\n", report.Detail)

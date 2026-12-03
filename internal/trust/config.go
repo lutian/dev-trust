@@ -45,6 +45,8 @@ type Config struct {
 	// SkillEvals give each skill the task its eval runs; a changed SKILL.md
 	// needs a passing eval of its current content.
 	SkillEvals []SkillEval `yaml:"skill_evals,omitempty"`
+	// Eval configures the agents and models of 'dev-trust eval'.
+	Eval EvalSettings `yaml:"eval,omitempty"`
 }
 
 // ConfigPath returns the absolute configuration path for a project root.
@@ -112,6 +114,9 @@ func ParseConfig(content []byte) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
 	}
 	if err := validateSkillEvals(cfg.SkillEvals); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
+	}
+	if err := cfg.Eval.validate(); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", ConfigRelPath, err)
 	}
 	for _, glob := range cfg.E2ETests {

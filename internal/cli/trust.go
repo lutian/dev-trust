@@ -48,8 +48,8 @@ USAGE
               --risk <summary> [--base <branch>] [--title <title>]
               [--base-ref <ref>] [--json]
   dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file>
-                [--candidates 1-3] [--iterations 1-3] [--model <model>]
-                [--agent claude-code|cursor|codex] [--json]
+                [--iterations 1-3] [--agent claude-code|cursor|codex] [--json]
+  dev-trust eval --cwd <project-root> --resume [--json]
   dev-trust ci init --cwd <project-root> [--dev-trust-repo <https-url>]
                    [--dev-trust-ref <branch-or-tag>] [--force]
   dev-trust stop-hook --agent <claude-code|codex|cursor>
@@ -152,16 +152,21 @@ COMMANDS
             (default main) with --title (default the last commit subject).
             It never pushes and never merges
   eval      Prove a skill with agents: a coordinator writes the exam for
-            --task, up to 3 candidates (--candidates) do the task with the
-            skill in their own git worktrees, a tool-free judge scores every
-            criterion, and the coordinator revises the skill, for up to 3
-            iterations (--iterations). Passes only when every candidate meets
-            every criterion; a passing revision is written back to SKILL.md.
-            Runs claude headless by default (--model, --agent claude-code).
+            --task with executable checks, a fresh exam every iteration; 3
+            candidates, one per distinct model in eval.models of
+            .dev-trust/trust.yaml (eval.agent is the command template, {model}
+            the model), do the task with the skill in their own clones with an
+            empty HOME; a criterion passes only when its check exits 0, a judge
+            scores 0-10 capped by the checks, and the coordinator revises the
+            skill, for up to 3 iterations (--iterations). Passes only when all
+            3 candidates score 10/10; a passing revision is written back to
+            SKILL.md. Scores, checks and transcripts with their SHA-256 go to
+            .dev-trust/evals/<skill>/report.json and EVIDENCE.md.
+            Runs claude headless by default (--agent claude-code).
             Inside Cursor or with --agent cursor, the exam runs cursor-agent;
             inside Codex or with --agent codex, it runs codex exec.
             A usage limit pauses the eval
-            (rerun to resume), and a skill that still fails needs your
+            (exit 3; resume with --resume), and a skill that still fails needs your
             decision. A new skill is first compared with the project's other
             skills: one doing the same or a similar job is merged into the
             existing skill, the merge is proven, and the new folder is

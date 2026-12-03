@@ -333,7 +333,7 @@ func TestEvalJSON(t *testing.T) {
 	} {
 		root := evalProject(t)
 		useAgents(t, tc.agents)
-		out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--candidates", "1", "--iterations", "1", "--json")
+		out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--iterations", "1", "--json")
 		got := decodeJSON(t, out)
 		if ExitCode(err) != tc.code || got["schema"] != "dev-trust.eval-result/v1" || got["outcome"] != tc.outcome || got["skill"] != "fix-bugs" {
 			t.Fatalf("%s: %v %v", tc.outcome, got, err)
@@ -341,8 +341,8 @@ func TestEvalJSON(t *testing.T) {
 	}
 	root := evalProject(t)
 	useAgents(t, &cliAgents{judgePass: true})
-	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--candidates", "1")
-	if err != nil || !strings.Contains(out, "trust eval: fix-bugs with 1 candidate") || !strings.Contains(out, "trust eval: fix-bugs passed in 1 iteration (1 candidate)") {
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md")
+	if err != nil || !strings.Contains(out, "trust eval: fix-bugs with 3 candidates") || !strings.Contains(out, "trust eval: fix-bugs passed in 1 iteration (3 candidates)") {
 		t.Fatalf("human output changed: %q %v", out, err)
 	}
 }

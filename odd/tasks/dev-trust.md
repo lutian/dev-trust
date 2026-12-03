@@ -50,7 +50,7 @@ Naming rule: no name of the previous host project appears anywhere in this repos
 
 ### Carried, pending
 - T20 [S18, S7, S11] — Real-flow input/artifact manifests and screenshot plus video for all UI drivers. Route: inline after delegated map. Status: done (UI slice in the source; run manifest L10). Risk: item 2 (proof guard).
-- T22 [S19, S13, S14] — Three distinct models, regenerated exams, executable judging, scored evidence and pause/resume. Route: inline. Status: pending. Commit: pending.
+- T22 [S19, S13, S14] — Three distinct models, regenerated exams, executable judging, scored evidence and pause/resume. Route: inline. Status: implemented (L28); live check pending. Commit: pending.
 - T23 [S20, S6] — Protected final gate and explicitly authorized exemptions. Route: inline. Status: done (protection T41; exemptions L19).
 - T24 [S17-S20] — Real acceptance journey across Codex, Claude Code and Cursor; interrupted/resumed and invalid-proof cases. Route: delegated verification (runtime tests). Status: pending. Commit: pending.
 - T26 [re-scoped by L80: harness hygiene from the S22 misreading, not S22; optional, S0-related; was S22, S0] — Structured outcomes: eval status carried as a field (no `strings.Contains`/`HasPrefix` on English messages in the delivery verdict), an `outcome` field in every JSON output, distinct exit codes for failed / paused / needs-decision / usage error. Route: inline. Status: done (L13). Risk: item 3 (exit codes are a contract).
@@ -104,4 +104,17 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
 - L25 (2026-12-03) — Recheck of cf64201: every map-only edit that drops coverage is caught, with or without approval, split across commits or uncommitted, and maintenance passes. The same blocker remains in one form: moving code out of every root passes (`git mv web/orders lib/orders` plus removing the feature; also a single file moved while its feature still matches others). FeatureMapWeakening compares only the current files with the base map, so a moved file looks deleted. Smaller gap: removing a feature's `specs:` links is not compared against the base. Second and last correction for this blocker: use rename detection against the base, so a file that was covered in the base and is uncovered now (moved or not) drops coverage; compare `specs:` links too.
 - L26 (2026-12-03) — T22/T24 authorization, user answer verbatim: "Sim, só Claude Code" (to: run T22/T24 with Claude Code against a small test project in a temporary folder, with HOME isolated, at a limited cost of a few runs).
 - L27 (2026-12-03) — L25 correction (last): FeatureMapWeakening receives renames from `git diff -z --name-status --find-renames <base>` (HEAD, or the working tree through a temporary index copy, never the repository index; a git failure fails the check). A file the base map covered that moved to an uncovered path drops coverage, whether or not its feature remains. A deleted file is not a drop. A removed `specs:` link on a remaining feature is a drop. RED tests from the repro, with and without approval, one commit, two commits and uncommitted. Parent spot check: the feature-map, weakening and approval tests pass.
+- L28 (2026-12-03) — T22 writer, tested with a fake agent and no live calls:
+  - **Config:** `eval: {agent, models, coordinator, limit_patterns}` in trust.yaml. Exactly 3 distinct models are required, otherwise a usage error names the fix. `--candidates` and `--model` are removed.
+  - **Isolation:** each candidate works in its own clone with an empty HOME.
+  - **Exams:** the coordinator writes a fresh exam (task, criteria, executable checks) every iteration; a reused exam fails.
+  - **Scoring:** a criterion passes only when its check exits 0. The score is the judge's score capped at 10 × passed ÷ total.
+  - **Iterations:** at most 3. After 3 failures the eval ends in needs_decision (exit 4).
+  - **Usage limit:** it pauses the eval (exit 3), and `.dev-trust/eval-resume.json` lets `eval --resume` continue with the same exam.
+  - **Report:** report.json and EVIDENCE.md under `.dev-trust/evals/<skill>/` give per iteration and candidate the score, checks, model, transcript and SHA-256.
+  - **Blocking (S14):** the existing skill_evals check already blocks; a test shows a paused eval blocks check.
+  - **Parent edits:** updated the TestEvalJSON test, which still assumed 1 candidate, and the eval help and usage text.
+  - **Parent spot check:** vet, gofmt and `go test ./...` pass.
+  - **Risk:** item 3 (eval flags and config) and item 5 (runs agent CLIs).
+  - **Next:** the live check with Claude Code (L26), haiku/sonnet/opus, 1 iteration, about 5 calls.
 

@@ -2,24 +2,30 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lutian/dev-trust/internal/trust"
 )
 
 type cliAgents struct {
+	mu        sync.Mutex
 	judgePass bool
 	limitAt   string
 	dedupe    string
 	merge     string
+	exams     int
 	runs      []trust.AgentRun
 }
 
 func (a *cliAgents) Run(_ context.Context, run trust.AgentRun) trust.AgentResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.runs = append(a.runs, run)
 	role, _, _ := strings.Cut(run.Prompt, "\n")
 	role = strings.TrimPrefix(role, "ROLE: ")
@@ -28,9 +34,16 @@ func (a *cliAgents) Run(_ context.Context, run trust.AgentRun) trust.AgentResult
 	}
 	switch role {
 	case "exam":
-		return trust.AgentResult{Status: trust.AgentDone, Output: `{"criteria": [{"id": "C1", "text": "adds a test"}]}`}
+		a.exams++
+		return trust.AgentResult{Status: trust.AgentDone, Output: fmt.Sprintf(`{"task": "Fix the off-by-one (exam %d)", "criteria": [{"id": "C1", "text": "adds a test", "check": "test -f fix_test.go"}]}`, a.exams)}
+	case "candidate":
+		if a.judgePass {
+			_ = os.WriteFile(filepath.Join(run.Dir, "fix_test.go"), []byte("package x\n"), 0o644)
+		}
+		return trust.AgentResult{Status: trust.AgentDone, Output: "done"}
 	case "judge":
-		return trust.AgentResult{Status: trust.AgentDone, Output: `{"candidates": [{"candidate": 1, "criteria": [{"id": "C1", "pass": ` + map[bool]string{true: "true", false: "false"}[a.judgePass] + `, "why": "no test"}]}]}`}
+		score := map[bool]int{true: 10, false: 4}[a.judgePass]
+		return trust.AgentResult{Status: trust.AgentDone, Output: fmt.Sprintf(`{"candidates": [{"candidate": 1, "score": %d, "reasoning": "no test"}, {"candidate": 2, "score": %d, "reasoning": "no test"}, {"candidate": 3, "score": %d, "reasoning": "no test"}]}`, score, score, score)}
 	case "dedupe":
 		return trust.AgentResult{Status: trust.AgentDone, Output: a.dedupe}
 	case "merge":
@@ -48,9 +61,12 @@ func useAgents(t *testing.T, a *cliAgents) {
 	t.Cleanup(func() { trustAgents = previous })
 }
 
+const cliEvalModels = "eval:\n  models: [m-one, m-two, m-three]\n"
+
 func evalProject(t *testing.T) string {
 	t.Helper()
 	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\n"+cliEvalModels)
 	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", "---\nname: fix-bugs\n---\nWrite the test first.\n")
 	writeProjectFile(t, root, "evals/fix-bugs.md", "Fix the off-by-one.\n")
 	commitAll(t, root, "skill")
@@ -107,14 +123,14 @@ func TestSelectTrustEvalRunnerKeepsClaudeUnlessCursorIsAsked(t *testing.T) {
 
 func TestParseTrustEvalAcceptsCodexWithoutChangingLimits(t *testing.T) {
 	opts, ok := parseTrustEvalOptions([]string{"--cwd", "/tmp/project", "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--agent", "codex"})
-	if !ok || opts.agent != "codex" || opts.candidates != 3 || opts.iterations != 3 {
+	if !ok || opts.agent != "codex" || opts.iterations != 3 {
 		t.Fatalf("options = %#v, valid = %v", opts, ok)
 	}
 }
 
 func TestTrustEvalRerunPreservesCodexAndLimits(t *testing.T) {
-	cmd := trustEvalRerunCommand("/tmp/project", trustEvalOptions{skill: "skills/fix-bugs", task: "evals/fix-bugs.md", agent: "codex", model: "test-model", candidates: 1, iterations: 2})
-	for _, want := range []string{"--agent codex", "--model 'test-model'", "--candidates 1", "--iterations 2"} {
+	cmd := trustEvalRerunCommand("/tmp/project", trustEvalOptions{skill: "skills/fix-bugs", task: "evals/fix-bugs.md", agent: "codex", iterations: 2})
+	for _, want := range []string{"--agent codex", "--iterations 2"} {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("rerun command = %q, missing %q", cmd, want)
 		}
@@ -131,7 +147,7 @@ func TestRunTrustEvalWithCodexRunnerWritesPassingRecord(t *testing.T) {
 prompt=$(cat)
 case "$prompt" in
   'ROLE: exam'*)
-    printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"criteria\":[{\"id\":\"C1\",\"text\":\"adds a test\"}]}"}}'
+    printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"task\":\"Fix it\",\"criteria\":[{\"id\":\"C1\",\"text\":\"adds a test\",\"check\":\"test -f fix_test.go\"}]}"}}'
     ;;
   'ROLE: candidate'*)
     test -f .codex/skills/fix-bugs/SKILL.md || exit 2
@@ -139,7 +155,7 @@ case "$prompt" in
     printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"added a test"}}'
     ;;
   'ROLE: judge'*)
-    printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"candidates\":[{\"candidate\":1,\"criteria\":[{\"id\":\"C1\",\"pass\":true,\"why\":\"test added\"}]}]}"}}'
+    printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"candidates\":[{\"candidate\":1,\"score\":10,\"reasoning\":\"test added\"},{\"candidate\":2,\"score\":10,\"reasoning\":\"test added\"},{\"candidate\":3,\"score\":10,\"reasoning\":\"test added\"}]}"}}'
     ;;
   *) exit 3 ;;
 esac
@@ -149,7 +165,7 @@ printf '%s\n' '{"type":"turn.completed"}'
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--agent", "codex", "--candidates", "1")
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--agent", "codex")
 	if err != nil || !strings.Contains(out, "passed in 1 iteration") {
 		t.Fatalf("out = %q, err = %v", out, err)
 	}
@@ -164,15 +180,21 @@ func TestRunTrustEvalReportsAPassingSkill(t *testing.T) {
 	agents := &cliAgents{judgePass: true}
 	useAgents(t, agents)
 
-	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--candidates", "1", "--model", "haiku")
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md")
 
-	if err != nil || !strings.Contains(out, "trust eval: fix-bugs passed in 1 iteration (1 candidate)") {
+	if err != nil || !strings.Contains(out, "trust eval: fix-bugs passed in 1 iteration (3 candidates)") || !strings.Contains(out, "trust eval: fix-bugs with 3 candidates (m-one, m-two, m-three), up to 3 iterations") {
 		t.Fatalf("err = %v, output %s", err, out)
 	}
+	candidates := map[string]bool{}
 	for _, run := range agents.runs {
-		if run.Model != "haiku" {
-			t.Fatalf("run %q used model %q", run.Prompt[:12], run.Model)
+		if strings.HasPrefix(run.Prompt, "ROLE: candidate") {
+			candidates[run.Model] = true
+		} else if run.Model != "m-three" {
+			t.Fatalf("run %q used model %q, want the coordinator m-three", run.Prompt[:12], run.Model)
 		}
+	}
+	if len(candidates) != 3 {
+		t.Fatalf("candidate models = %v", candidates)
 	}
 }
 
@@ -180,9 +202,9 @@ func TestRunTrustEvalAsksForADecisionAfterTheLastIteration(t *testing.T) {
 	root := evalProject(t)
 	useAgents(t, &cliAgents{judgePass: false})
 
-	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--candidates", "1", "--iterations", "2")
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--iterations", "2")
 
-	if err == nil || !strings.Contains(err.Error(), "trust eval: fix-bugs needs your decision: it still failed after 2 iterations") || !strings.Contains(out, "Candidate 1, C1: adds a test — no test") {
+	if err == nil || !strings.Contains(err.Error(), "trust eval: fix-bugs needs your decision: it still failed after 2 iterations") || !strings.Contains(out, "Candidate 1 (m-one), C1: adds a test — check exited 1") || !strings.Contains(out, "Candidate 3 (m-three) scored 4/10 by the judge: no test") {
 		t.Fatalf("err = %v, output %s", err, out)
 	}
 	if !strings.Contains(err.Error(), "dev-trust eval --cwd") {
@@ -197,7 +219,7 @@ func TestRunTrustEvalPausesOnTheUsageLimit(t *testing.T) {
 
 	_, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md")
 
-	if err == nil || !strings.Contains(err.Error(), "trust eval: paused by the usage limit (You've hit your 5-hour limit · resets 1:50am); rerun 'dev-trust eval") {
+	if err == nil || !strings.Contains(err.Error(), "trust eval: paused by the usage limit (You've hit your 5-hour limit · resets 1:50am); nothing is approved while it is paused; rerun 'dev-trust eval --cwd "+root+" --resume'") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -222,15 +244,15 @@ func TestRunTrustEvalRejectsBadOptions(t *testing.T) {
 
 func TestRunTrustEvalMergesADuplicateSkillIntoTheExistingOne(t *testing.T) {
 	root := evalProject(t)
-	enableTrust(t, root, "version: 1\nenabled: true\nskill_evals:\n  - skill: skills/fix-bugs\n    task: evals/fix-bugs.md\n")
+	enableTrust(t, root, "version: 1\nenabled: true\nskill_evals:\n  - skill: skills/fix-bugs\n    task: evals/fix-bugs.md\n"+cliEvalModels)
 	commitAll(t, root, "trust")
 	writeProjectFile(t, root, "skills/test-first/SKILL.md", "---\nname: test-first\n---\nTest first.\n")
 	useAgents(t, &cliAgents{judgePass: true, merge: "---\nname: fix-bugs\n---\nMerged.\n", dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "both write the test first"}`})
 
 	writeProjectFile(t, root, "evals/test-first.md", "Fix the empty-list crash.\n")
-	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/test-first", "--task", "evals/test-first.md", "--candidates", "1")
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/test-first", "--task", "evals/test-first.md")
 
-	want := "trust eval: test-first does the same job as skills/fix-bugs (both write the test first); merged into it, the merge passed in 1 iteration (1 candidate) on evals/test-first.md and evals/fix-bugs.md, the task of skills/fix-bugs, and skills/test-first was removed; review skills/fix-bugs/SKILL.md before you commit it"
+	want := "trust eval: test-first does the same job as skills/fix-bugs (both write the test first); merged into it, the merge passed in 1 iteration (3 candidates) on evals/test-first.md and evals/fix-bugs.md, the task of skills/fix-bugs, and skills/test-first was removed; review skills/fix-bugs/SKILL.md before you commit it"
 	if err != nil || !strings.Contains(out, want) {
 		t.Fatalf("err = %v, output %s\nwant %s", err, out, want)
 	}
@@ -244,7 +266,7 @@ func TestRunTrustEvalRenamesASkillThatReusesAName(t *testing.T) {
 	writeProjectFile(t, root, "skills/fix-bugs-v2/SKILL.md", "---\nname: fix-bugs\n---\nDeploy.\n")
 	useAgents(t, &cliAgents{judgePass: true, dedupe: `{"duplicate_of": "", "why": "deploys"}`})
 
-	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs-v2", "--task", "evals/fix-bugs.md", "--candidates", "1")
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs-v2", "--task", "evals/fix-bugs.md")
 
 	want := "trust eval: the name fix-bugs is taken by another skill, so skills/fix-bugs-v2 is now named fix-bugs-v2"
 	if err != nil || !strings.Contains(out, want) || !strings.Contains(out, "trust eval: fix-bugs-v2 passed in 1 iteration") {
@@ -257,7 +279,7 @@ func TestRunTrustEvalSaysWhenTheMergedIntoSkillHasNoTask(t *testing.T) {
 	writeProjectFile(t, root, "skills/test-first/SKILL.md", "---\nname: test-first\n---\nTest first.\n")
 	useAgents(t, &cliAgents{judgePass: true, merge: "---\nname: fix-bugs\n---\nMerged.\n", dedupe: `{"duplicate_of": "skills/fix-bugs", "why": "same"}`})
 
-	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/test-first", "--task", "evals/fix-bugs.md", "--candidates", "1")
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/test-first", "--task", "evals/fix-bugs.md")
 
 	want := "trust eval: skills/fix-bugs has no skill_evals task in .dev-trust/trust.yaml, so only evals/fix-bugs.md proved the merge; add its task so a later merge also proves the bug it was made for"
 	if err != nil || !strings.Contains(out, want) {

@@ -37,7 +37,7 @@ Never make a block go away by weakening the guard: do not disable a rule, raise 
    | `feature-map-stale` | update the feature map with `trust-feature-map` |
    | `e2e-test-changed` | if the edit is required by a spec, add the entry to `.dev-trust/test-changes.yaml` naming that spec; otherwise restore the test |
    | `stub-contract-drift` | fix the recording so it matches the OpenAPI contract, or fix the contract when the service really changed |
-   | `skill-unproven` | run the `dev-trust eval` command the message gives, then commit the skill and `.dev-trust/evals/<skill>.json` |
+   | `skill-unproven` | run the `dev-trust eval` command the message gives (it needs 3 distinct models in `eval.models` of `.dev-trust/trust.yaml`; a paused eval resumes with `dev-trust eval --cwd <root> --resume`), then commit the skill, `.dev-trust/evals/<skill>.json` and the evidence in `.dev-trust/evals/<skill>/` |
    | `secret`, `credential-file` | remove the secret or the file, read it from the environment, and tell the user to rotate it |
    | `architecture-missing`, `architecture-violation` | follow `trust-architecture` |
    | `project-mode`, `feature-roots-required`, `file-too-long`, `generic-folder`, `feature-without-test`, `feature-without-driver` | fix the code or the map as the message says; `feature-without-driver` is fixed with `trust-feedback-loop` |
