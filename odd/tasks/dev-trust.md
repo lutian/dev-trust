@@ -207,4 +207,12 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
     - (a) Medium: `agent --json` prints the agent's text on stdout before the JSON, so stdout is not JSON.
     - (b) Interactive Cursor also runs `stop-hook --agent claude-code` from ~/.claude/settings.json, so every stop runs two verifies.
     - (c) Low: `feature-without-test` does not recognize a shell test without `it(`/`test(`.
+- L40 (2026-12-03) — Independent verifier on abe0fc5 and 2e94881.
+  - **Blocker (item 2): an agent can inject a flag through its resume session id.** The `session id:` text pattern accepts a leading `-`, and JSON ids are not validated. Examples: claude `session id: --dangerously-skip-permissions` overrides the wrapper's UUID; cursor `{"session_id":"--force"}`; codex `{"thread_id":"--dangerously-bypass-approvals-and-sandbox"}`. The resume message itself is safe (one argv element, no shell).
+  - **Shell guard bypasses (non-blocker):** nice, timeout and stdbuf prefixes; xargs; piping into sh; a variable or alias for git; git aliases, send-pack and subtree push; python os.system; gh api merge and GraphQL mergePullRequest. The real gap is a wrapped `git push --no-verify`, which skips both the guard and pre-push, though that gap is older than this change. The guard also allows the command when it cannot find the git top level, and the agent can delete `.cursor/hooks.json` unnoticed because it is excluded.
+  - **T45 fails closed on common files:** `.xaml`, `.feature`, `.ftl`, `.liquid`, `.pug`, `.vbs` and `.pb` get import-syntax-unknown, and `patterns` cannot be empty.
+  - **Rust sibling-file modules** are not flagged (low).
+  - **T47:** the skill does not mention `dev-trust agent -- codex exec`.
+  - **Passed:** T45 across nine stacks, with no regression for TS, Python or Kotlin; agent exit codes and bounded loop; guard install and remove; the skill's commands.
+  - **Correction batch:** this blocker, the L39 findings (a)-(c), the guard bypasses and fail-closed cases, the T45 file types and the skill note.
 
