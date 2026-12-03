@@ -110,7 +110,7 @@ func trustDeliveryContinuation(cwd, sessionID string, looping bool) (string, err
 		}
 	}
 	if reason != "" {
-		quiet, err := trustUnchangedSinceInstall(root)
+		quiet, err := trustQuietApplies(root, verdict)
 		if err != nil {
 			return "", err
 		}

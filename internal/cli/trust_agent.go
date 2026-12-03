@@ -168,7 +168,7 @@ func runTrustAgent(args []string, stdout io.Writer) error {
 			}
 			return finish(verdict, withOutcome(trust.OutcomeNeedsDecision, fmt.Errorf("dev-trust agent: delivery needs your decision on each reason above; then rerun 'dev-trust verify --cwd %s'", root)))
 		}
-		quiet, err := trustUnchangedSinceInstall(root)
+		quiet, err := trustQuietApplies(root, verdict)
 		if err != nil {
 			return finish(nil, err)
 		}

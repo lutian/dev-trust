@@ -20,16 +20,19 @@ const (
 	trustLegacyQuietFile = "quiet-tree"
 )
 
-// recordTrustInstall stores the project as `on` leaves it. It never
-// overwrites a record, so running `on` again after a change, even after
-// deleting .dev-trust/, cannot silence the hook; an install made before the
-// record existed gets one on its next `on`.
+// recordTrustInstall stores the project as `on` leaves it. The record lives
+// in the repository's common git dir, shared by every linked worktree, and
+// is never overwritten, so running `on` again after a change, even after
+// deleting .dev-trust/ or in a new worktree, cannot silence the hook; an
+// install made before the record existed gets one on its next `on`.
 func recordTrustInstall(root string) error {
+	if state, err := trustStateDir(root); err == nil {
+		_ = os.Remove(filepath.Join(state, trustLegacyQuietFile))
+	}
 	path, err := trustInstallPath(root)
 	if err != nil {
 		return err
 	}
-	_ = os.Remove(filepath.Join(filepath.Dir(path), trustLegacyQuietFile))
 	if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
 		return err
 	}
@@ -44,7 +47,8 @@ func recordTrustInstall(root string) error {
 }
 
 // trustUnchangedSinceInstall reports whether every file outside .dev-trust/
-// is as it was when dev-trust was installed.
+// is as it was when dev-trust was installed. A tree it cannot read counts as
+// changed, so the hook keeps checking.
 func trustUnchangedSinceInstall(root string) (bool, error) {
 	path, err := trustInstallPath(root)
 	if err != nil {
@@ -59,17 +63,17 @@ func trustUnchangedSinceInstall(root string) (bool, error) {
 	}
 	tree, err := trustTreeOutsideDevTrust(root)
 	if err != nil {
-		return false, err
+		return false, nil
 	}
 	return tree == strings.TrimSpace(string(content)), nil
 }
 
 func trustInstallPath(root string) (string, error) {
-	state, err := trustStateDir(root)
+	common, err := gitOutput(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("trust: resolve the git common dir: %w", err)
 	}
-	return filepath.Join(state, trustInstallFile), nil
+	return filepath.Join(strings.TrimSpace(common), "dev-trust", trustInstallFile), nil
 }
 
 // trustTreeOutsideDevTrust hashes every tracked and untracked file the
@@ -101,4 +105,16 @@ func trustTreeOutsideDevTrust(root string) (string, error) {
 		tree = out
 	}
 	return strings.TrimSpace(string(tree)), nil
+}
+
+// trustQuietApplies reports whether the install window may hide verdict: a
+// check that could not run (a broken config, an unreadable file) is never
+// hidden, because it is not onboarding the install left for later.
+func trustQuietApplies(root string, verdict *trustDeliveryVerdict) (bool, error) {
+	for _, reason := range verdict.Reasons {
+		if reason.Code == "check-error" {
+			return false, nil
+		}
+	}
+	return trustUnchangedSinceInstall(root)
 }

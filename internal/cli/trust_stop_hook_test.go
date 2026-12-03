@@ -594,3 +594,69 @@ func TestTrustStopHookKeepsBlockingWhenOnRunsAgainAfterAChange(t *testing.T) {
 	}
 	requireBlockedStop(t, root, "after-recreating-the-config")
 }
+
+func TestTrustStopHookKeepsBlockingWhenOnRunsInALinkedWorktreeAfterAChange(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	commitSkippingHooks(t, root, "install")
+	wt := filepath.Join(t.TempDir(), "wt")
+	if out, err := exec.Command("git", "-C", root, "worktree", "add", "-q", wt).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v: %s", err, out)
+	}
+	wt, err := filepath.EvalSymlinks(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, wt, "web/b.ts", "const b = 1\n")
+	requireBlockedStop(t, wt, "work-in-worktree")
+
+	if out, err := runTrustCapture("on", "--cwd", wt); err != nil {
+		t.Fatalf("on in the worktree: %v\n%s", err, out)
+	}
+
+	requireBlockedStop(t, wt, "after-on-in-worktree")
+}
+
+func TestTrustStopHookBlocksWhenTheWorkTreeCannotBeSnapshotted(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads unreadable files")
+	}
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	writeProjectFile(t, root, "web/b.ts", "const b = 1\n")
+	locked := filepath.Join(root, "web/locked.ts")
+	writeProjectFile(t, root, "web/locked.ts", "x\n")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o644) })
+
+	out, err := runStopHook(t, "claude-code", stopPayload(root, "unreadable-file"))
+	if err != nil || !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("unreadable file: out = %q, err = %v; want a block", out, err)
+	}
+}
+
+func TestTrustStopHookBlocksOnACheckErrorEvenWhileQuiet(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	writeProjectFile(t, root, ".dev-trust/trust.yaml", "garbage: [\n")
+
+	out, err := runStopHook(t, "claude-code", stopPayload(root, "broken-config"))
+
+	if err != nil || !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "check-error") {
+		t.Fatalf("broken config: out = %q, err = %v; want a check-error block", out, err)
+	}
+}

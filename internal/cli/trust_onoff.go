@@ -96,7 +96,7 @@ func trustOn(root, hooksDir string, stdout io.Writer) error {
 		agents = append(agents, string(id))
 	}
 	if err := recordTrustInstall(root); err != nil {
-		return fmt.Errorf("dev-trust on: record the installed project: %w; fix it and rerun 'dev-trust on --cwd %s'", err, root)
+		_, _ = fmt.Fprintf(stdout, "dev-trust: warning: could not record the installed project (%v); the stop hook checks every turn until you fix it and rerun 'dev-trust on --cwd %s'\n", err, root)
 	}
 	_, _ = fmt.Fprintf(stdout, "dev-trust: on in %s\n", root)
 	if len(agents) == 0 {
