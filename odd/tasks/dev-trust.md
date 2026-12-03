@@ -199,4 +199,12 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
     In mode new under a feature root, and in legacy inside a layer, a language with no reader fails as `import-syntax-unknown` until `guardrails.import_syntax` declares one. Removing or changing a declared syntax is an approvable weakening. RED: 5 CLI tests failed first. Assumptions: Rails autoloading is not seen; OCaml and Erlang modules resolve by file name.
   - **Checks:** the parent spot check passes (vet, gofmt, `go test ./...`, grep).
   - **Risk:** item 3 (import_syntax config, shared fileImports code; new hooks in Cursor's project file).
+- L39 (2026-12-03) — T43 live check with cursor-agent 2026.12.02 (5 sessions; user login copied to a scratch HOME, then deleted).
+  - **(1) Interactive cursor-agent runs the stop hook.** The first attempt stopped at Cursor's "Workspace Trust Required" dialog, which `--force` does not skip. On retry the stop hook was called after the commit and submitted the `dev-trust [proof-missing]` follow-up. The agent then ran run, evidence and verify; the next stop allowed it, and verify passed.
+  - **(2) `-p` loads the project hooks with no trust prompt.** The beforeShellExecution guard denied the first `git push`, and the agent saw "blocked until delivery passes … next: …". After the agent proved the spec, the push was allowed.
+  - **(3) The wrapper works.** `dev-trust agent --max-resumes 1 -- cursor-agent -p --force ...` resumed once and ended passed, exit 0, with evidence at HEAD.
+  - **Findings:**
+    - (a) Medium: `agent --json` prints the agent's text on stdout before the JSON, so stdout is not JSON.
+    - (b) Interactive Cursor also runs `stop-hook --agent claude-code` from ~/.claude/settings.json, so every stop runs two verifies.
+    - (c) Low: `feature-without-test` does not recognize a shell test without `it(`/`test(`.
 
