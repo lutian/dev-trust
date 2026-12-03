@@ -80,11 +80,11 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
 - T40 [S27, S28] — `dev-trust on|off`. Route: inline. Status: done (L8). Risk: item 5 (writes the user's agent config); independent verification batched with T41.
 - T41 [S30, S20, S6] — pull_request_target gate (the protection half of T23). Route: inline. Status: done (L9). Risk: item 2 (CI runs PR code under pull_request_target), item 5 (CI).
 - T42 [S26-S28, S31, S32] — README: install, on/off, commands, CI. Route: inline, after T39-T41. Status: done (L35).
-- T43 [S33] — Cursor: `dev-trust agent` wrapper, beforeShellExecution push guard, live check of interactive cursor-agent. Route: delegated writer (parallel with T45), then a live check. Status: code done (L38); live check running.
-- T44 [S34] — Codex manual hook approval explained by `on` (`/hooks`). Route: inline. Status: done (L37); README part with T46.
+- T43 [S33] — Cursor: `dev-trust agent` wrapper, beforeShellExecution push guard, live check of interactive cursor-agent. Route: delegated writer (parallel with T45), then a live check. Status: done (L39 live, L41-L42).
+- T44 [S34] — Codex manual hook approval explained by `on` (`/hooks`). Route: inline. Status: done (L37, README L43).
 - T45 [S35] — Import isolation for any stack. Route: delegated writer (parallel with T43). Status: done (L38).
-- T46 [S36, S32] — README: one section per agent (Claude Code, Codex, Cursor), plus T43-T45. Route: inline or delegated after T43-T45. Status: pending.
-- T47 [S37] — install-dev-trust skill plus README prompt. Route: inline. Status: skill written (L37); README part with T46.
+- T46 [S36, S32] — README: one section per agent (Claude Code, Codex, Cursor), plus T43-T45. Route: inline or delegated after T43-T45. Status: done (L43).
+- T47 [S37] — install-dev-trust skill plus README prompt. Route: inline. Status: done (L37, README L43).
 
 ## Log
 - L1 (2026-12-02) — User asked for an isolated project installed at user level with an ON/OFF command per project, usable with any harness (quotes in S26-S28; the rest of the message named the previous host project and is redacted).
@@ -238,4 +238,10 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
   - `git ... --help`/`-h` and `gh ... --help` are allowed.
   - Session ids are capped at 128 characters.
   - Still denied by design: `git push --dry-run` and `python -c 'print("git push")'`.
+- L43 (2026-12-03) — T46 README:
+  - "Install with your agent" gives a prompt in two forms, from a clone or from the raw URL (the URL works only once the code is on main). It summarizes what the skill does and where it stops to ask.
+  - "Using dev-trust with your agent" has a comparison table, the `dev-trust agent` wrapper, and one section each for Claude Code, Codex and Cursor, covering one-time setup, the interactive flow, the headless command, and what is and is not enforced. The L41 guard bypasses are named, with pre-push and required CI as the backstops.
+  - `agent`, `shell-hook`, `import_syntax`, `cursor-guard-missing` and `import-syntax-unknown` are documented.
+  - Checked against the built binary with stand-in agents. Not checked live: the Codex resume form and the `-c writable_roots` example.
+  - T43-T47 closed.
 

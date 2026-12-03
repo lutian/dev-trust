@@ -15,14 +15,15 @@ dev-trust on --cwd /path/to/your/project
 2. [Requirements](#requirements)
 3. [Install](#install)
 4. [Turn it on and off per project](#turn-it-on-and-off-per-project)
-5. [Configuration: `.dev-trust/trust.yaml`](#configuration-dev-trusttrustyaml)
-6. [Daily workflow for one task](#daily-workflow-for-one-task)
-7. [Skill evals](#skill-evals)
-8. [CI gate](#ci-gate)
-9. [Exit codes and JSON output](#exit-codes-and-json-output)
-10. [Limits and security notes](#limits-and-security-notes)
-11. [Troubleshooting](#troubleshooting)
-12. [Uninstall](#uninstall)
+5. [Using dev-trust with your agent](#using-dev-trust-with-your-agent) (Claude Code, Codex, Cursor)
+6. [Configuration: `.dev-trust/trust.yaml`](#configuration-dev-trusttrustyaml)
+7. [Daily workflow for one task](#daily-workflow-for-one-task)
+8. [Skill evals](#skill-evals)
+9. [CI gate](#ci-gate)
+10. [Exit codes and JSON output](#exit-codes-and-json-output)
+11. [Limits and security notes](#limits-and-security-notes)
+12. [Troubleshooting](#troubleshooting)
+13. [Uninstall](#uninstall)
 
 ## Why dev-trust
 
@@ -53,7 +54,7 @@ The same decision runs in four places:
 | Where | Command | Effect |
 |-------|---------|--------|
 | Agent stop hook (Claude Code, Codex, Cursor) | `dev-trust stop-hook` | The agent cannot finish its turn while delivery is blocked. It is told the exact command to run next. |
-| On demand | `dev-trust verify` | The same verdict for runtimes without a stop hook. |
+| On demand | `dev-trust verify`, or `dev-trust agent -- <agent command>` | The same verdict for runtimes without a stop hook. `agent` also resumes the agent's session until it passes. |
 | Git hooks | pre-commit, pre-push | `dev-trust check` runs before each commit and push. |
 | CI | `dev-trust gate` | The required check on the pull request. This is the authority. |
 
@@ -73,6 +74,49 @@ The agent never merges. A pull request is opened only with your authorization, a
 | Claude Code, Codex or Cursor CLI | Only for the agent hooks, and for `dev-trust eval`. |
 
 ## Install
+
+Two ways: let your agent install it for you, or follow steps 1-4 by hand.
+
+### Install with your agent
+
+Paste this prompt into Claude Code, Codex or Cursor, opened in the project where you want dev-trust:
+
+```text
+Install dev-trust and turn it on in this project. Read the skill at
+https://raw.githubusercontent.com/lutian/dev-trust/main/skills/install-dev-trust/SKILL.md
+and follow it step by step. Ask me only where the skill says to ask.
+```
+
+If you already cloned dev-trust, point the agent at the file in your clone instead:
+
+```text
+Install dev-trust and turn it on in this project. Read
+/path/to/dev-trust/skills/install-dev-trust/SKILL.md and follow it step by step.
+Ask me only where the skill says to ask.
+```
+
+The raw URL works once the skill is on the repository's `main` branch. Until then, use the clone.
+
+What the skill makes the agent do:
+
+| Step | What happens |
+|------|--------------|
+| 1. Find the project | `git rev-parse --show-toplevel` in the folder you named, or the current one. |
+| 2. Check the requirements | Go 1.25.10 or newer and git. Optional driver tools are not installed. |
+| 3. Install | `go install github.com/lutian/dev-trust/cmd/dev-trust@latest`, or `go install ./cmd/dev-trust` inside a clone. |
+| 4. PATH | Adds Go's bin folder to your shell profile when `dev-trust` is not found, and tells you which file it changed. |
+| 5. Turn it on | `dev-trust on --cwd <root>`, then relays every note `on` prints. |
+| 6. Verify | `dev-trust status` and `dev-trust check`. It lists what `check` reports, with each `next` command, and does not fix it. |
+| 7. Report | Where the binary is, the mode, the runtimes set up, what you still have to do, and how to turn it off. |
+
+Where it stops and asks you:
+
+- the folder is not a git work tree (it never runs `git init`);
+- Go is missing or too old (it never installs system packages on its own);
+- adding the Codex sandbox line to `~/.codex/config.toml` (it shows you the exact line first);
+- any commit, push, or `dev-trust ci init`.
+
+It cannot approve the Codex hooks for you: that is your step, see [Codex](#codex). It never edits `trust.yaml`, the baseline, `unproven-specs.yaml` or `secret_allow` to make a check pass.
 
 ### 1. Clone and install from the clone
 
@@ -121,6 +165,7 @@ dev-trust on --cwd /path/to/your/project
 | Picks the mode: `legacy` when the project already has application code, else `new` | `mode:` in `trust.yaml` |
 | Records the existing violations so only new ones block | `.dev-trust/guardrails-baseline.txt` |
 | Installs the git hooks (honors `core.hooksPath`) | `pre-commit` and `pre-push` |
+| With Cursor present: installs the shell guard that blocks `git push` and `gh pr create` until delivery passes, and lists the file in `.git/info/exclude` when it creates it | `.cursor/hooks.json` in the project (beforeShellExecution) |
 | Installs the stop hook and the four skills (`trust-loop`, `trust-feedback-loop`, `trust-feature-map`, `trust-architecture`) for each runtime you have | your home folder, see below |
 
 A runtime counts as present when its config folder exists, or when its command (`claude`, `codex`, `cursor-agent`) is on `PATH`. In that case `on` creates the folder.
@@ -135,14 +180,14 @@ These hooks and skills are **user-level**: one install serves every project. In 
 
 #### Notes per runtime (printed by `on`)
 
-- **Codex hook trust.** Codex runs only hooks you trust, and `on` never writes that trust. Open `codex` once in the project and approve the dev-trust hooks when it asks. Use `--dangerously-bypass-hook-trust` only in a disposable sandbox.
+- **Codex hook trust.** Codex runs only hooks you approve, and skips the dev-trust hooks until you do; `on` never writes that trust. Once per machine: open `codex`, type `/hooks`, and trust the `dev-trust session-hook` and `dev-trust stop-hook` entries. Codex asks again only when a hook changes. Headless runs can use `dev-trust agent -- codex exec "<task>"`. Use `--dangerously-bypass-hook-trust` only in a disposable sandbox.
 - **Codex sandbox.** The workspace-write sandbox keeps `.git` read-only, so the agent cannot commit or record runs. Add this line at the top of `~/.codex/config.toml`, before any `[table]`, or pass it to codex with `-c`:
 
   ```toml
   sandbox_workspace_write.writable_roots = ["/path/to/your/project/.git"]
   ```
 
-- **Headless Cursor.** `cursor-agent -p` runs the session hook but not the stop hook. In headless Cursor, delivery rests on the always-on rule `dev-trust.mdc`, `dev-trust verify`, the git hooks and the CI gate. In the Cursor editor, the stop hook cannot block: it sends the gap back as the next message.
+- **Headless Cursor.** `cursor-agent -p` runs the session hook but not the stop hook. For headless runs use `dev-trust agent -- cursor-agent -p "<task>"`, which checks delivery when the agent exits and resumes the same chat with the reasons until it passes. The project's shell guard blocks `git push`, `gh pr create` and `gh pr merge` while delivery is not passed. In interactive Cursor, the stop hook cannot block: it sends the gap back as the next message.
 
 ### Off
 
@@ -150,7 +195,7 @@ These hooks and skills are **user-level**: one install serves every project. In 
 dev-trust off --cwd /path/to/your/project
 ```
 
-`off` sets `enabled: false` and removes the project's git hooks. It keeps the config, the evidence and the user-level hooks and skills. Run `on` again to switch it back.
+`off` sets `enabled: false` and removes the project's git hooks and the Cursor shell guard. It keeps the config, the evidence and the user-level hooks and skills. Run `on` again to switch it back.
 
 On a branch, turning the layer off counts as a weakened guardrail against the default branch, so `dev-trust check` and the CI gate still report it. An approval cannot accept it.
 
@@ -159,9 +204,123 @@ On a branch, turning the layer off counts as a weakened guardrail against the de
 ```bash
 dev-trust status --cwd .                      # enabled or disabled, and the mode
 dev-trust init --cwd .                        # create the config only; never replaces one
-dev-trust hooks install --cwd .               # (re)install only the git hooks
-dev-trust hooks uninstall --cwd .             # remove only the git hooks
+dev-trust hooks install --cwd .               # (re)install the git hooks, and the Cursor shell guard when Cursor is present
+dev-trust hooks uninstall --cwd .             # remove the git hooks and the Cursor shell guard
 ```
+
+## Using dev-trust with your agent
+
+The same delivery verdict applies to every agent. What changes is how each one gets told "not yet". Pick your agent below.
+
+### At a glance
+
+| | Claude Code | Codex | Cursor |
+|---|---|---|---|
+| `on` installs | Stop hook, skills | SessionStart and Stop hooks, skills | sessionStart and stop hooks, skills, the always-on rule, the project shell guard |
+| One-time setup | none | approve the hooks with `/hooks` once per machine; the sandbox `writable_roots` line | accept "Workspace Trust Required" once per project |
+| Interactive: stop hook | blocks, the agent keeps working | blocks once approved | sends the gap back as the next message |
+| Headless | `claude -p` runs the stop hook | `codex exec` runs the hooks once approved | `cursor-agent -p` never runs the stop hook |
+| Headless command | `dev-trust agent -- claude -p "<task>"` | `dev-trust agent -- codex exec "<task>"` | `dev-trust agent -- cursor-agent -p --force "<task>"` |
+| Push blocked before delivery | pre-push hook, CI | pre-push hook, CI | shell guard, pre-push hook, CI |
+
+Whatever the agent does, the pre-commit and pre-push hooks run `check`, and the CI gate is the authority.
+
+### `dev-trust agent`: the headless wrapper
+
+```bash
+dev-trust agent [--cwd <project-root>] [--max-resumes <n>] [--json] -- <agent-command>...
+```
+
+It runs the agent command in the project (`--cwd` defaults to the current folder), then decides the delivery verdict as `verify` does. While delivery is blocked by reasons an agent can fix, it resumes **the same session** with the reasons and their `next` commands, up to `--max-resumes` times (default 5):
+
+```text
+dev-trust agent: delivery blocked (2 reasons); resuming e552ee31-72be-48ec-a144-59ef1281020f (1/1)
+```
+
+| Agent | How it resumes |
+|-------|----------------|
+| `claude` | `claude --resume <session-id> -p -- <message>`. dev-trust passes its own `--session-id` (or keeps yours). |
+| `codex` | `codex exec resume <session-id> -- <message>`, with the id from `codex exec --json` (`thread_id`) or the `session id:` header line; `--last` when no id was seen. |
+| `cursor-agent` | `cursor-agent --resume <chatId> -p -- <message>`. For `-p` without `--output-format`, dev-trust adds `stream-json` and prints the text. |
+
+Any other command runs once and is not resumed. A session id that is not a letter or digit followed by 7 or more letters, digits, `_` or `-` is never passed on: the wrapper stops with exit 1. Exit codes: 0 passed, 1 still blocked (the last reasons are printed), 3 paused (also when the agent hits its usage limit), 4 needs your decision. With `--json`, stdout holds only the final `dev-trust.delivery/v1` verdict and the agent's own output goes to stderr.
+
+### Claude Code
+
+**What `on` installs.** A Stop hook in `~/.claude/settings.json` and the four `trust-*` skills in `~/.claude/skills/`.
+
+**One-time setup.** None. Claude Code runs the hook as soon as `on` writes it.
+
+**Interactive.** Give the task as usual. When the agent tries to finish while delivery is blocked (for example `proof-missing` after its commit), the stop hook returns `{"decision":"block",...}` with the reason and the `next` command. The agent keeps working: it runs `dev-trust run --changed` and `dev-trust evidence` on its own, and the next stop is allowed once `verify` passes. Claude Code labels every block as a "stop hook problem", even though the hook exited 0 with valid JSON. That label is expected.
+
+**Headless.**
+
+```bash
+claude -p "<task>"                              # the stop hook still runs
+dev-trust agent -- claude -p "<task>"           # plus a final verdict and session resumes
+```
+
+**What is enforced.** The stop hook in both modes, the git hooks, and CI. The hook stays silent when a person must decide, a usage limit was hit, or the same failure came back 3 times; silence never means delivered, so check the exit code of `dev-trust agent` or run `dev-trust verify`.
+
+### Codex
+
+**What `on` installs.** SessionStart and Stop hooks in `~/.codex/hooks.json` and the skills in `~/.codex/skills/` (`$CODEX_HOME` when set). The session hook puts the agent in the same loop Claude Code follows.
+
+**One-time setup.**
+
+1. **Approve the hooks, once per machine.** Open `codex`, type `/hooks`, and trust the `dev-trust session-hook` and `dev-trust stop-hook` entries. Until you do, Codex skips them. It asks again only when a hook changes. `on` never writes that trust for you.
+2. **Let the sandbox write `.git`.** The workspace-write sandbox keeps `.git` read-only, so the agent cannot commit or record runs. Add the line `on` prints at the top of `~/.codex/config.toml`, before any `[table]`:
+
+   ```toml
+   sandbox_workspace_write.writable_roots = ["/path/to/your/project/.git"]
+   ```
+
+   Or pass it for one run: `codex exec -c 'sandbox_workspace_write.writable_roots=["/path/to/your/project/.git"]' "<task>"`.
+
+**Interactive.** The same loop as Claude Code: while delivery is blocked, the stop hook answers `{"decision":"block",...}` and the agent continues with the `next` command.
+
+**Headless.**
+
+```bash
+dev-trust agent -- codex exec "<task>"
+```
+
+The wrapper checks delivery after Codex stops and resumes the session while it is blocked, with or without approved hooks.
+
+**What is enforced.** With approved hooks: the stop hook, the git hooks and CI. Without them: only `dev-trust agent` (when you use it), the git hooks and CI. The resume step for `codex exec` was tested with stand-in scripts, not yet against a live Codex.
+
+### Cursor
+
+**What `on` installs.** In your home folder: sessionStart and stop hooks in `~/.cursor/hooks.json`, the skills in `~/.cursor/skills/`, and the always-on rule `~/.cursor/rules/dev-trust.mdc`. In the project: the shell guard `dev-trust shell-hook --agent cursor` as a beforeShellExecution hook in `.cursor/hooks.json`, listed in `.git/info/exclude` when dev-trust creates the file. `off` and `hooks uninstall` remove the guard.
+
+**One-time setup.** The first interactive `cursor-agent` in a project stops at Cursor's **"Workspace Trust Required"** prompt. Accept it once per project; `--force` does not skip it.
+
+**Interactive.** After a commit the stop hook sends the gap as a follow-up message, for example `dev-trust [proof-missing] ...`. The agent then runs `run`, `evidence` and `verify`, and the next stop is allowed. Interactive Cursor also runs the Claude Code hook from `~/.claude/settings.json`; that one stays silent for Cursor so the verdict runs once.
+
+**Headless.**
+
+```bash
+dev-trust agent -- cursor-agent -p --force "<task>"
+```
+
+`cursor-agent -p` never calls the stop hook, so this wrapper is what keeps a headless Cursor run going until delivery passes. Headless runs load the project's shell guard with no trust prompt.
+
+**The shell guard.** While the verdict is not passed, it denies `git push` (also `send-pack`, `http-push`, `subtree push` and git aliases that push), `gh pr create`, `gh pr merge`, and `gh api` calls that merge or open a pull request. It also reads chains, pipes, subshells, `sh -c`, scripts fed to a shell, `eval`, wrappers such as `nice`, `timeout` or `xargs`, and interpreter one-liners. The agent sees the reasons and their `next` commands:
+
+```json
+{"permission":"deny","user_message":"dev-trust: git push is blocked until delivery passes in /path/to/project (verdict: blocked).\n- [proof-missing] ...\n  next: ..."}
+```
+
+A commit or push with `--no-verify` is always denied, because it skips the git hooks. If the guard is removed from `.cursor/hooks.json`, `check` reports `cursor-guard-missing`; `dev-trust on` puts it back.
+
+**What is enforced, and the honest limits.**
+
+| Mode | Enforced by |
+|------|-------------|
+| Interactive | stop hook follow-ups, the always-on rule, the shell guard, the git hooks, CI |
+| Headless `-p` | `dev-trust agent` (when you use it), the always-on rule, the shell guard, the git hooks, CI |
+
+The guard reads command text, so some forms still get past it: `bash script.sh` and `source`, `git commit -n`, `-c core.hooksPath` after delivery passes, encoded or downloaded input fed to `sh`, and commands whose words are built from variables. The backstops are the pre-push hook and the required CI check.
 
 ## Configuration: `.dev-trust/trust.yaml`
 
@@ -201,10 +360,15 @@ guardrails:
       message: use logging
   comment_syntax:                   # for a language dev-trust does not know
     ".xyz": {line: ["//"], block: [["/*", "*/"]]}
+  import_syntax:                    # imports of a language dev-trust cannot read
+    ".xyz": {patterns: ['^\s*use\s+([\w.]+)'], separator: ".", roots: ["src"]}
+    ".abc": {patterns: []}          # a language with no imports
 ```
 
 - `no-code-comments` reads every source file in about 50 languages. A doc comment counts only right above a declaration, outside a function body. In Go, its first word must be the declared name.
 - A source file whose extension has no known comment syntax fails as `comment-syntax-unknown` until `comment_syntax` declares it.
+- `feature-isolation` (new mode, every file under a feature root) and the legacy architecture check read imports in any stack: TypeScript and JavaScript, Python, Kotlin, Java, Groovy, Scala, Go (through `go.mod`), C#, VB and F#, Rust, Swift, Dart, PHP (PSR-4), Ruby, Elixir, C and C++, Haskell, Erlang, Lua, Perl, R, Julia, Clojure, Lisp, Zig, OCaml, Nim, Crystal, Starlark, Solidity, PowerShell, shell, Tcl, Nix, Bicep and style sheets. A package maps to its folder. A feature's public surface is its top folder; anything in a nested folder is private.
+- A source language with no import reader fails as `import-syntax-unknown` until `import_syntax` declares it. The first group of each pattern is the imported name, `separator` splits it into folders, and `roots` are the folders names are relative to; a name starting with `./` is relative to the file. `patterns: []` says the language has no imports. SQL, batch, make and build scripts, and HTML or view templates already count as having no imports. Removing or changing a declared syntax is a weakening.
 - `check` also blocks secrets in the change and committed `.env` or credential files. `secret_allow` globs exist, but only the base branch's globs apply, and an approval never accepts adding one.
 - `allow_generic_folders` opts a generic folder name back in for new mode. Adding to it is a weakening.
 
@@ -440,7 +604,7 @@ Only a failure the driver itself marks `environment` (no device, an emulator tha
 
 ### 7. The stop hook
 
-In Claude Code and Codex, while delivery is blocked the stop hook answers `{"decision":"block","reason":...}` and the agent keeps working. It stays silent when the project is off, the proof exists, a person must decide, a usage limit was hit, or the same failure came back 3 times. Silence never means delivered. Each verdict is saved as `.git/dev-trust/delivery.json`.
+In Claude Code and Codex, while delivery is blocked the stop hook answers `{"decision":"block","reason":...}` and the agent keeps working. Cursor gets `{"followup_message":...}` after a completed run. Headless Cursor never calls it; use `dev-trust agent` there (see [Using dev-trust with your agent](#using-dev-trust-with-your-agent)). It stays silent when the project is off, the proof exists, a person must decide, a usage limit was hit, or the same failure came back 3 times. Silence never means delivered. Each verdict is saved as `.git/dev-trust/delivery.json`.
 
 ### 8. Open the pull request (only when you authorize publishing)
 
@@ -464,6 +628,9 @@ dev-trust env down --cwd . --feature greet
 | `dev-trust baseline --cwd . --tighten` | Lower the baseline after fixing old violations. It can only shrink. |
 | `dev-trust kit list\|show\|save\|apply` | Reuse a test setup across projects of the same stack (stored in `~/.local/share/dev-trust/kits`, or `$DEV_TRUST_KITS`). |
 | `dev-trust pre-push --cwd .` | What the pre-push hook runs. |
+| `dev-trust agent [--cwd .] [--max-resumes N] [--json] -- <agent command>` | Run an agent, then the delivery verdict, resuming its session while blocked. See [`dev-trust agent`](#dev-trust-agent-the-headless-wrapper). |
+| `dev-trust shell-hook --agent cursor` | The Cursor shell guard. Cursor runs it from `.cursor/hooks.json`; you never run it by hand. |
+| `dev-trust stop-hook --agent <claude-code\|codex\|cursor>`, `dev-trust session-hook --agent <codex\|cursor>` | The agent hooks `on` installs. |
 
 ## Skill evals
 
@@ -557,6 +724,7 @@ $ echo $?
 | `run` | `dev-trust.run/v1` (with nothing to run: the base and an empty driver list) |
 | `evidence` | `dev-trust.evidence/v1` (`missing[]`) |
 | `verify` | `dev-trust.delivery/v1` (`status`, `reasons[]`) |
+| `agent` | `dev-trust.delivery/v1`, the final verdict; the agent's output goes to stderr |
 | `eval` | `dev-trust.eval-result/v1` |
 | `env up` | `dev-trust.env/v1` (`ports`) |
 | `pr` | `dev-trust.pr/v1` (`url`) |
@@ -568,8 +736,9 @@ Each violation and delivery reason has `actionable` (an agent can fix it) and `n
 
 - **Local evidence is not tamper-proof.** The run manifest catches artifacts changed after a run, but someone with write access to `.git/dev-trust/` can forge a run or `evidence.json`. CI's own run is the authority; make the `trust` check required.
 - **PR code shares the CI runner.** The guardrail check runs before any PR code, but after that the PR's code (package scripts, command drivers, `env up`) runs on the same runner and could tamper with later steps. `pull_request_target` also shares the default branch's cache scope. Review what a pull request changes.
-- **Headless Cursor** (`cursor-agent -p`) does not run the stop hook. Rely on `dev-trust verify`, the git hooks and CI.
-- **Codex** runs only hooks you approved, and its sandbox needs `.git` as a writable root. See [Notes per runtime](#notes-per-runtime-printed-by-on).
+- **Headless Cursor** (`cursor-agent -p`) does not run the stop hook. Run it through `dev-trust agent`; the shell guard, the git hooks and CI back it up. See [Cursor](#cursor).
+- **The Cursor shell guard reads command text.** `bash script.sh`, `source`, `git commit -n`, `-c core.hooksPath` after delivery passes, encoded or downloaded input fed to `sh`, and words built from variables still get past it. The pre-push hook and the required CI check are the backstops.
+- **Codex** skips the hooks until you approve them with `/hooks`, and its sandbox needs `.git` as a writable root. See [Codex](#codex).
 - **Evals run agents as your user.** Evaluate only skills you trust.
 - Files over 1 MiB or with NUL bytes are not checked by the guardrails.
 
@@ -584,6 +753,8 @@ Each violation and delivery reason has `actionable` (an agent can fix it) and `n
 | `feature-without-test` | Add a test next to the feature's code with a recognizable test declaration (`def test_…(`, `func Test…(`, `it(`, `@Test`, …). |
 | `architecture-missing` (legacy mode) | Extract `.dev-trust/architecture.yaml` with the `trust-architecture` skill and set `architecture:` in `trust.yaml`. |
 | `comment-syntax-unknown` | Declare the extension under `guardrails.comment_syntax`. |
+| `import-syntax-unknown` | Declare the extension under `guardrails.import_syntax`, or `patterns: []` when the language has no imports. |
+| `cursor-guard-missing` | `.cursor/hooks.json` no longer runs the shell guard. Run `dev-trust on --cwd .` to put it back. |
 | `guardrails-weakened`, `baseline-growth` | Undo the change that weakened the guard, or get an approving review in CI if it is approvable. |
 | `e2e-test-changed` | Restore the test, or add an entry to `.dev-trust/test-changes.yaml` naming the spec. |
 | `skill-unproven` | Run the `dev-trust eval` command the message gives. |
@@ -594,14 +765,17 @@ Each violation and delivery reason has `actionable` (an agent can fix it) and `n
 | `trust pr: <branch> is not pushed` | `git push -u origin <branch>`, then rerun `pr`. |
 | Videos rejected / `ffprobe` missing | Install FFmpeg so `ffprobe` is on `PATH`. |
 | Codex agent cannot commit | Add the `writable_roots` line shown by `on` to `~/.codex/config.toml`. |
-| Codex stop hook never runs | Open `codex` in the project and approve the dev-trust hooks. |
+| Codex stop hook never runs | Open `codex`, type `/hooks`, and trust the `dev-trust session-hook` and `dev-trust stop-hook` entries. |
+| Cursor stops at "Workspace Trust Required" | Accept it once in the project. `--force` does not skip it. |
+| Claude Code says "stop hook problem" | Expected on every block. Read the reason; the agent continues. |
+| `dev-trust agent` stops with an unsafe session id | The agent printed an id dev-trust will not pass on. Rerun; report it if it repeats. |
 
 ## Uninstall
 
 ### From one project
 
 ```bash
-dev-trust off --cwd .                 # enabled: false, git hooks removed
+dev-trust off --cwd .                 # enabled: false, git hooks and Cursor shell guard removed
 rm -rf .dev-trust .git/dev-trust      # optional: config, evals and local runs
 rm -f .github/workflows/dev-trust.yml # optional: the CI gate
 ```
