@@ -274,7 +274,7 @@ type judgedCandidate struct {
 
 func (l *scoredLoop) judge(ctx context.Context, exam EvalExam, runs []evalCandidate) (map[int]judgedCandidate, string, error) {
 	var prompt strings.Builder
-	prompt.WriteString("ROLE: judge\nYou judge a skill eval. Score each candidate from 0 to 10 for how well its work does the task, and give your reasoning. The executable checks already ran in each candidate's workspace; a criterion is met only when its check exited 0.\n" +
+	prompt.WriteString("ROLE: judge\nYou judge a skill eval. Score each candidate from 0 to 10 for how well its work does the task, and give your reasoning. The executable checks already ran in each candidate's workspace; a criterion is met only when its check exited 0. Score the delivered work, not how the candidate worked: what it tested, reported or explained about its process takes no points away. 10 means the work does the task and follows the skill; every point you take away names a defect in the delivered work.\n" +
 		"Reply with only JSON: {\"candidates\": [{\"candidate\": 1, \"score\": 10, \"reasoning\": \"...\"}]}\n\n## Task\n\n" + exam.Prompt + "\n\n## Criteria\n\n")
 	for _, c := range exam.Criteria {
 		fmt.Fprintf(&prompt, "- %s: %s (check: %s)\n", c.ID, c.Text, c.Check)

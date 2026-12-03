@@ -286,3 +286,25 @@ func TestRunTrustEvalSaysWhenTheMergedIntoSkillHasNoTask(t *testing.T) {
 		t.Fatalf("err = %v, output %s\nwant %s", err, out, want)
 	}
 }
+
+// L29: the live run scored a candidate 9/10 for how it worked, though its
+// script met every criterion. The judge scores the delivered work only.
+func TestRunTrustEvalJudgeScoresTheDeliveredWorkOnly(t *testing.T) {
+	root := evalProject(t)
+	agents := &cliAgents{judgePass: true}
+	useAgents(t, agents)
+
+	if out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md"); err != nil {
+		t.Fatalf("eval: %v\n%s", err, out)
+	}
+
+	for _, run := range agents.runs {
+		if strings.HasPrefix(run.Prompt, "ROLE: judge") {
+			if !strings.Contains(run.Prompt, "Score the delivered work, not how the candidate worked") || !strings.Contains(run.Prompt, "every point you take away names a defect in the delivered work") {
+				t.Fatalf("judge prompt does not limit the score to the delivered work:\n%s", run.Prompt)
+			}
+			return
+		}
+	}
+	t.Fatal("no judge run")
+}

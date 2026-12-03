@@ -50,7 +50,7 @@ Naming rule: no name of the previous host project appears anywhere in this repos
 
 ### Carried, pending
 - T20 [S18, S7, S11] — Real-flow input/artifact manifests and screenshot plus video for all UI drivers. Route: inline after delegated map. Status: done (UI slice in the source; run manifest L10). Risk: item 2 (proof guard).
-- T22 [S19, S13, S14] — Three distinct models, regenerated exams, executable judging, scored evidence and pause/resume. Route: inline. Status: implemented (L28); live check pending. Commit: pending.
+- T22 [S19, S13, S14] — Three distinct models, regenerated exams, executable judging, scored evidence and pause/resume. Route: inline. Status: done (L29). Commit: ac32a58 and the L29 commit.
 - T23 [S20, S6] — Protected final gate and explicitly authorized exemptions. Route: inline. Status: done (protection T41; exemptions L19).
 - T24 [S17-S20] — Real acceptance journey across Codex, Claude Code and Cursor; interrupted/resumed and invalid-proof cases. Route: delegated verification (runtime tests). Status: pending. Commit: pending.
 - T26 [re-scoped by L80: harness hygiene from the S22 misreading, not S22; optional, S0-related; was S22, S0] — Structured outcomes: eval status carried as a field (no `strings.Contains`/`HasPrefix` on English messages in the delivery verdict), an `outcome` field in every JSON output, distinct exit codes for failed / paused / needs-decision / usage error. Route: inline. Status: done (L13). Risk: item 3 (exit codes are a contract).
@@ -117,4 +117,10 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
   - **Parent spot check:** vet, gofmt and `go test ./...` pass.
   - **Risk:** item 3 (eval flags and config) and item 5 (runs agent CLIs).
   - **Next:** the live check with Claude Code (L26), haiku/sonnet/opus, 1 iteration, about 5 calls.
+- L29 (2026-12-03) — T22 live check with Claude Code (L26): haiku, sonnet and opus as candidates, sonnet as coordinator and judge, a fixture skill `greet` in a temporary folder with an empty HOME per agent and an OAuth token read from a 600 file. 1 iteration each.
+  - **Run 1:** exit 4, needs_decision. Every candidate passed all 10 executable checks; haiku and opus scored 10, but the judge gave sonnet 9 for process ("tested fewer cases", "did not check the exit status") with no defect in the delivered script.
+  - **Fix:** the judge prompt now says to score the delivered work, not how the candidate worked, and that every point taken away names a defect in the delivered work. A RED test on the judge prompt was added.
+  - **Run 2:** exit 0, passed. A fresh exam with 9 checks; all three candidates scored 10/10 and passed every check.
+  - **Evidence:** report.json and EVIDENCE.md with per-candidate SHA-256 were written under the fixture's .dev-trust/evals/greet/.
+  - **Cost:** about 10 model calls.
 
