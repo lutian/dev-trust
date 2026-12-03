@@ -63,7 +63,14 @@ COMMANDS
             folder exists, or its command (claude, codex, cursor-agent) is
             on PATH and on creates the folder; warns when
             dev-trust is not on PATH, since those hooks run it (install it
-            with go install github.com/lutian/dev-trust/cmd/dev-trust@latest)
+            with go install github.com/lutian/dev-trust/cmd/dev-trust@latest).
+            For Codex it prints how to trust the hooks (approve them when
+            codex asks; on never writes trust) and the config line that
+            makes .git writable in the workspace-write sandbox:
+            sandbox_workspace_write.writable_roots = ["<root>/.git"].
+            For Cursor it notes that cursor-agent -p skips the stop hook, so
+            headless delivery rests on the always-on rule, verify, the git
+            hooks and the CI gate
   off       Switch it off: set enabled: false and remove the git hooks; the
             config, evidence and user-level agent hooks and skills stay, and
             do nothing in a project that is off

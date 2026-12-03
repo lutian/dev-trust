@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/lutian/dev-trust/internal/filemerge"
@@ -96,10 +97,34 @@ func trustOn(root, hooksDir string, stdout io.Writer) error {
 	} else {
 		_, _ = fmt.Fprintf(stdout, "dev-trust: stop hook and skills installed for %s\n", strings.Join(agents, ", "))
 	}
+	for _, id := range agents {
+		printRuntimeNotes(runtime.ID(id), root, home, stdout)
+	}
 	if _, err := exec.LookPath("dev-trust"); err != nil {
 		_, _ = fmt.Fprintf(stdout, "dev-trust: warning: dev-trust is not on PATH; the agent hooks run 'dev-trust ...' and will fail until it is installed: run 'go install %s@latest' and make sure its folder (go env GOBIN, or $(go env GOPATH)/bin) is on PATH\n", devTrustModule)
 	}
 	return nil
+}
+
+// printRuntimeNotes tells the user what a runtime needs beyond the installed
+// hooks (L33). Codex runs only hooks the user trusts, and its CLI documents
+// no command or config entry for that trust, so on never writes it: the user
+// approves the hooks in codex. Codex's workspace-write sandbox keeps .git
+// read-only, so the agent cannot commit or record runs unless .git is a
+// writable root. cursor-agent -p never runs the stop hook.
+func printRuntimeNotes(id runtime.ID, root, home string, stdout io.Writer) {
+	switch id {
+	case runtime.Codex:
+		_, _ = fmt.Fprintln(stdout, "dev-trust: Codex runs only hooks you trust; open `codex` once in this project and approve the dev-trust hooks when it asks (or run it with `--dangerously-bypass-hook-trust` only in a disposable sandbox)")
+		gitDir := filepath.Join(root, ".git")
+		if out, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+			gitDir = filepath.Clean(strings.TrimSpace(string(out)))
+		}
+		config := filepath.Join(runtime.GlobalConfigDir(runtime.Codex, home), "config.toml")
+		_, _ = fmt.Fprintf(stdout, "dev-trust: Codex's workspace-write sandbox keeps .git read-only, so the agent cannot commit or record runs; add the repository's .git as a writable root with this line at the top of %s (before any [table]), or pass it to codex with -c:\n  sandbox_workspace_write.writable_roots = [%s]\n", config, strconv.Quote(gitDir))
+	case runtime.Cursor:
+		_, _ = fmt.Fprintln(stdout, "dev-trust: cursor-agent -p does not run the stop hook, so in headless Cursor delivery is enforced by the always-on rule, dev-trust verify, the git hooks and the CI gate")
+	}
 }
 
 // devTrustModule is the command's install path.

@@ -256,3 +256,77 @@ func TestTrustOnInstallsForARuntimeOnPathWithoutItsConfigFolder(t *testing.T) {
 		})
 	}
 }
+
+// onWithFakeRuntime runs on with only the given runtime command on PATH, in a
+// fresh HOME, and returns the output, the HOME and the project root.
+func onWithFakeRuntime(t *testing.T, binary string) (string, string, string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	root := newTrustGitRoot(t)
+	pathWithGit(t, true)
+	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), binary), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runTrustCapture("on", "--cwd", root)
+	if err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	return out, home, root
+}
+
+// L33: Codex runs only hooks the user trusts and documents no command or
+// config entry to trust them, so on tells the user to approve them in codex,
+// and never writes trust itself.
+func TestTrustOnTellsHowToTrustTheCodexHooks(t *testing.T) {
+	out, home, _ := onWithFakeRuntime(t, "codex")
+
+	want := "dev-trust: Codex runs only hooks you trust; open `codex` once in this project and approve the dev-trust hooks when it asks (or run it with `--dangerously-bypass-hook-trust` only in a disposable sandbox)"
+	if !strings.Contains(out, want) {
+		t.Fatalf("on output lacks the Codex hook trust step:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex", "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("on wrote Codex config.toml (trust entries must never be written automatically): err=%v", err)
+	}
+}
+
+// L33: Codex's workspace-write sandbox keeps .git read-only; on prints the
+// config line that makes the repository's .git a writable root.
+func TestTrustOnTellsHowToMakeGitWritableInTheCodexSandbox(t *testing.T) {
+	out, home, root := onWithFakeRuntime(t, "codex")
+
+	line := `sandbox_workspace_write.writable_roots = ["` + filepath.Join(root, ".git") + `"]`
+	for _, part := range []string{
+		"dev-trust: Codex's workspace-write sandbox keeps .git read-only, so the agent cannot commit or record runs",
+		filepath.Join(home, ".codex", "config.toml"),
+		line,
+	} {
+		if !strings.Contains(out, part) {
+			t.Fatalf("on output lacks %q:\n%s", part, out)
+		}
+	}
+}
+
+// L33: cursor-agent -p never runs the stop hook; on says what enforces
+// delivery in headless Cursor.
+func TestTrustOnTellsThatHeadlessCursorSkipsTheStopHook(t *testing.T) {
+	out, _, _ := onWithFakeRuntime(t, "cursor-agent")
+
+	want := "dev-trust: cursor-agent -p does not run the stop hook, so in headless Cursor delivery is enforced by the always-on rule, dev-trust verify, the git hooks and the CI gate"
+	if !strings.Contains(out, want) {
+		t.Fatalf("on output lacks the headless Cursor note:\n%s", out)
+	}
+	if strings.Contains(out, "Codex") {
+		t.Fatalf("on printed Codex steps without Codex installed:\n%s", out)
+	}
+}
+
+// Previous behavior: with only Claude Code, on prints no Codex or Cursor notes.
+func TestTrustOnPrintsNoRuntimeNotesForClaudeCodeOnly(t *testing.T) {
+	out, _, _ := onWithFakeRuntime(t, "claude")
+
+	if strings.Contains(out, "Codex") || strings.Contains(out, "cursor-agent") {
+		t.Fatalf("on printed notes for runtimes that are not installed:\n%s", out)
+	}
+}

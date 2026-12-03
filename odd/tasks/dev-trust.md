@@ -148,4 +148,10 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
   - **Low finding:** on the default branch with no base, check does not flag a committed E2E edit; delivery still blocks through proof-missing.
   - **Gaming:** none.
   - **Next:** `on` tells the user how to trust the Codex hooks and make .git writable; the README documents the runtime limits. Then T42.
+- L34 (2026-12-03) — `on` now prints the runtime notes for each runtime it installs.
+  - **Codex hook trust:** Codex 0.172.0 has no command or config for hook trust; its help only names `--dangerously-bypass-hook-trust` ("Intended only for automation that already vets hook sources"). So `on` says to open `codex` once and approve the hooks; it never writes trust entries.
+  - **Codex sandbox:** the `sandbox_workspace_write.writable_roots = ["<git common dir>"]` line was verified with `codex sandbox`.
+  - **Cursor:** `on` says that `cursor-agent -p` does not run the stop hook.
+  - **L33 low finding left open:** using the previous commit as the base breaks pushed work and depends on commit order. Pre-commit and proof-missing already cover it.
+  - **Checks:** RED tests with fake binaries; the parent spot check passes.
 
