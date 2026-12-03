@@ -140,4 +140,5 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
   - **(3) `on` and missing config dirs:** `on` creates a runtime's config dir when its CLI (claude, codex, cursor-agent) is on PATH.
   - **Parent spot check:** vet, gofmt and `go test ./...` pass; grep empty.
   - **Risk:** item 3 (new block reasons in check and delivery).
+- L32 (2026-12-03) — User authorization, verbatim: "pode testar com codex e cursor". The authorization is to run the T24 journey with Codex and Cursor using the user's own logins. Each login file is copied into a temporary isolated folder: ~/.codex/auth.json via CODEX_HOME, and ~/.config/cursor/auth.json. At most 4 sessions per runtime, and the folders are removed afterwards. The Cursor account is a company team account, and the user accepted that.
 
