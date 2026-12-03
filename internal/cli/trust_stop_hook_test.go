@@ -457,3 +457,34 @@ func TestTrustStopHookRejectsAnUnknownAgent(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// S33 (L39b): Cursor also runs the Claude Code stop hook from
+// ~/.claude/settings.json. That hook stays silent on a Cursor payload, so a
+// stop verifies once; the Cursor hook still follows up.
+func TestClaudeCodeStopHookIsSilentOnACursorPayload(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\n")
+	writeProjectFile(t, root, "web/a.ts", "const a = 1 // why\n")
+
+	for name, extra := range map[string]map[string]any{
+		"cursor_version":  {"cursor_version": "2026.12.02"},
+		"workspace_roots": {"workspace_roots": []string{root}},
+		"both":            {"cursor_version": "2026.12.02", "workspace_roots": []string{root}, "conversation_id": "conv-1", "status": "completed"},
+	} {
+		payload := map[string]any{"session_id": "s-" + name, "cwd": root, "hook_event_name": "Stop", "stop_hook_active": false}
+		for k, v := range extra {
+			payload[k] = v
+		}
+		encoded, _ := json.Marshal(payload)
+		if out, err := runStopHook(t, "claude-code", string(encoded)); err != nil || out != "" {
+			t.Fatalf("%s: claude-code stop hook out %q, err %v; want silent on a Cursor payload", name, out, err)
+		}
+	}
+	if out, err := runStopHook(t, "claude-code", stopPayload(root, "s-claude")); err != nil || !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("claude-code payload: out %q, err %v; want a block", out, err)
+	}
+	if out, err := runStopHook(t, "cursor", cursorStopPayload(root, "conv-2", "completed", "stop")); err != nil || !strings.Contains(out, "followup_message") {
+		t.Fatalf("cursor payload: out %q, err %v; want the Cursor follow-up", out, err)
+	}
+}

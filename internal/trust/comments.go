@@ -28,7 +28,7 @@ func validateCommentSyntax(syntaxes map[string]CommentSyntax) error {
 		if !declaredExtension.MatchString(ext) {
 			return fmt.Errorf("guardrails.comment_syntax: %q must be a lower-case file extension starting with a dot, such as \".xyz\"", ext)
 		}
-		if _, builtin := builtinSyntax(ext); builtin {
+		if _, builtin := builtinSyntax(ext); builtin && !declarableBuiltinSyntaxes[ext] {
 			return fmt.Errorf("guardrails.comment_syntax: %s already has a built-in comment syntax; remove the entry", ext)
 		}
 		if len(s.Line) == 0 && len(s.Block) == 0 {
@@ -226,6 +226,10 @@ var (
 	solSyntax     = cFamily([]stringDelim{dq, sq}, "solhint-disable", "solhint-enable", "slither-disable", "SPDX-License-Identifier:")
 	bicepSyntax   = syntax{line: []string{"//"}, block: []blockDelim{cBlock}, strs: []stringDelim{{open: "'''", close: "'''", multiline: true}, sq}}
 	razorSyntax   = syntax{razor: true, block: []blockDelim{{open: "@*", close: "*@"}, {open: "<!--", close: "-->"}}}
+	gherkinSyntax = syntax{startLine: []string{"#"}, pragmas: []string{"language:"}}
+	pugSyntax     = syntax{startLine: []string{"//"}}
+	ftlSyntax     = syntax{block: []blockDelim{{open: "<#--", close: "-->"}, {open: "[#--", close: "--]"}, {open: "<!--", close: "-->"}}}
+	liquidSyntax  = syntax{block: []blockDelim{{open: "{% comment %}", close: "{% endcomment %}"}, {open: "{%- comment -%}", close: "{%- endcomment -%}"}, {open: "{% #", close: "%}"}, {open: "<!--", close: "-->"}}}
 )
 
 var builtinSyntaxes = map[string]syntax{
@@ -255,9 +259,14 @@ var builtinSyntaxes = map[string]syntax{
 	".hbs": hbsSyntax, ".handlebars": hbsSyntax, ".mustache": hbsSyntax,
 	".tpl": goTmplSyntax, ".tmpl": goTmplSyntax, ".gotmpl": goTmplSyntax,
 	".bat": batchSyntax, ".cmd": batchSyntax, ".nix": nixSyntax, ".vim": vimSyntax, ".vb": vbSyntax,
+	".xaml": markupSyntax, ".feature": gherkinSyntax, ".pug": pugSyntax, ".ftl": ftlSyntax, ".liquid": liquidSyntax, ".vbs": vbSyntax,
 	".sol": solSyntax, ".bicep": bicepSyntax, ".razor": razorSyntax, ".cshtml": razorSyntax,
 	".jinja": jinjaSyntax, ".jinja2": jinjaSyntax, ".j2": jinjaSyntax, ".twig": jinjaSyntax, ".njk": jinjaSyntax,
 }
+
+// declarableBuiltinSyntaxes got a built-in syntax after projects could be
+// told to declare one: a declaration stays valid and wins.
+var declarableBuiltinSyntaxes = map[string]bool{".xaml": true, ".feature": true, ".pug": true, ".ftl": true, ".liquid": true, ".vbs": true}
 
 // legacyLexed are extensions the original lexers read as one of their
 // languages for comments only.
@@ -283,7 +292,7 @@ func init() {
 		.json .jsonc .json5 .ndjson .geojson .csv .tsv .xml .xsd .xsl .yaml .yml .toml .ini .cfg .conf .properties .env .editorconfig
 		.lock .lockb .sum .mod .work .plist .pbxproj .xcconfig .xcscheme .xcworkspacedata .xcsettings .entitlements .storyboard .xib .iml .sln .csproj .fsproj .vbproj .props .targets .resx .psd1
 		.jsonl .mdc .drawio .excalidraw .http .graphqls
-		.proto .graphql .gql .tf .tfvars .hcl .prisma .avsc .thrift .edn .arb .po .pot .mo .strings .stringsdict .xliff .xlf
+		.proto .pb .graphql .gql .tf .tfvars .hcl .prisma .avsc .thrift .edn .arb .po .pot .mo .strings .stringsdict .xliff .xlf
 		.svg .png .jpg .jpeg .gif .webp .ico .icns .bmp .tif .tiff .avif .heic .psd .ai .sketch .fig .xcf .eps
 		.mp3 .mp4 .wav .ogg .oga .webm .mov .avi .flac .m4a .aac .mkv
 		.ttf .otf .woff .woff2 .eot
@@ -325,6 +334,9 @@ func resolveCommentScanner(rel, content string, declared map[string]CommentSynta
 	ext := strings.ToLower(path.Ext(base))
 	if lang, ok := legacyLexed[ext]; ok {
 		return commentScanner{lang: lang, legacy: true}, true, false
+	}
+	if d, ok := declared[ext]; ok && declarableBuiltinSyntaxes[ext] {
+		return commentScanner{syntax: declaredSyntax(d)}, true, false
 	}
 	if s, ok := builtinSyntaxes[ext]; ok {
 		return commentScanner{syntax: s}, true, false

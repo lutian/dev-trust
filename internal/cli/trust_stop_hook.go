@@ -27,6 +27,7 @@ type trustStopHookPayload struct {
 	ConversationID string   `json:"conversation_id"`
 	Cwd            string   `json:"cwd"`
 	WorkspaceRoots []string `json:"workspace_roots"`
+	CursorVersion  string   `json:"cursor_version"`
 	HookEventName  string   `json:"hook_event_name"`
 	StopHookActive bool     `json:"stop_hook_active"`
 	Status         string   `json:"status"`
@@ -64,6 +65,11 @@ func runTrustStopHook(args []string, stdin io.Reader, stdout io.Writer) error {
 	if payload.HookEventName != "Stop" || strings.TrimSpace(payload.Cwd) == "" {
 		return nil
 	}
+	if args[2] == "claude-code" && payload.fromCursor() {
+		// Cursor also runs the hooks in ~/.claude/settings.json; its own
+		// stop hook already decides this stop.
+		return nil
+	}
 	reason, err := trustDeliveryContinuation(payload.Cwd, payload.SessionID, payload.StopHookActive)
 	if err != nil || reason == "" {
 		return err
@@ -74,6 +80,12 @@ func runTrustStopHook(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	_, err = fmt.Fprintln(stdout, string(encoded))
 	return err
+}
+
+// fromCursor reports whether a payload comes from Cursor, which sends
+// cursor_version and workspace_roots and Claude Code never does.
+func (p trustStopHookPayload) fromCursor() bool {
+	return strings.TrimSpace(p.CursorVersion) != "" || len(p.WorkspaceRoots) > 0
 }
 
 func knownTrustStopHookAgent(agent string) bool {

@@ -48,6 +48,7 @@ Read everything `on` prints and act on it:
 - **Codex hook approval**: you cannot approve hooks for the user.
   - Tell them: open `codex`, type `/hooks`, and trust the `dev-trust session-hook` and `dev-trust stop-hook` entries. This is needed once per machine.
   - Until they do, Codex skips the hooks.
+  - For headless runs, tell them to use `dev-trust agent -- codex exec "<task>"`: it checks delivery after Codex stops and resumes the session while it is blocked, with or without the hooks.
 - **Codex sandbox**: the line `sandbox_workspace_write.writable_roots = ["<git dir>"]` must go at the top of `~/.codex/config.toml`, before any `[table]`.
   - **Ask** before editing that file. Show the exact line.
 - **Cursor**: tell the user that headless runs should go through `dev-trust agent -- cursor-agent -p "<task>"`. In headless mode Cursor never calls the stop hook, and the project's shell guard blocks `git push` until delivery is proven.

@@ -42,9 +42,16 @@ const (
 // Code, Codex and Cursor. It is consulted only when the agent exits non-zero.
 var agentUsageLimitPattern = regexp.MustCompile(`(?i)you['’]?ve hit your [^.\n]*limit|\b(5-hour|weekly|daily|opus|sonnet|session)\b[^.\n]{0,20}\blimit reached|usage limit|quota exceeded|out of (usage|credits)`)
 
-// agentSessionTextPattern is the session line Codex prints to stderr when it
-// does not print JSON.
-var agentSessionTextPattern = regexp.MustCompile(`(?i)\bsession id:\s*([0-9a-zA-Z-]{8,})`)
+// agentSessionIDPattern is a session id the wrapper passes back to an agent:
+// it cannot start with "-", so it is never read as an option.
+var agentSessionIDPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_-]{7,}$`)
+
+// codexHeaderSessionPattern is the session line of the header codex exec
+// prints to stderr before any model output when it does not print JSON.
+var codexHeaderSessionPattern = regexp.MustCompile(`^session id:\s*(\S+)$`)
+
+// codexHeaderRule is the line that opens and closes codex exec's header.
+const codexHeaderRule = "--------"
 
 // runTrustAgent runs an agent command in the project and, when it exits,
 // decides the delivery verdict as verify does. While the verdict is blocked
@@ -92,6 +99,10 @@ func runTrustAgent(args []string, stdout io.Writer) error {
 	}
 	run := newAgentRun(command)
 	run.stdout = stdout
+	if asJSON {
+		// stdout holds only the JSON verdict.
+		run.stdout = trustStderr
+	}
 	interrupted := false
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt)
@@ -163,6 +174,12 @@ func runTrustAgent(args []string, stdout io.Writer) error {
 			}
 			return finish(verdict, withOutcome(trust.OutcomeBlocked, fmt.Errorf("dev-trust agent: delivery blocked; fix each reason above and rerun 'dev-trust verify --cwd %s'", root)))
 		}
+		if run.unsafeSession != "" {
+			if !asJSON {
+				_, _ = fmt.Fprintf(stdout, "dev-trust agent: not resumed: unsafe session id\n%s\n", trustDeliveryReasonList(root, verdict))
+			}
+			return finish(verdict, withOutcome(trust.OutcomeBlocked, fmt.Errorf("dev-trust agent: the agent reported session id %q, which is not a safe session id (a letter or digit, then 7 or more letters, digits, _ or -), so the session was not resumed; fix each reason above in that session and rerun 'dev-trust verify --cwd %s'", run.unsafeSession, root)))
+		}
 		message := fmt.Sprintf("dev-trust: delivery is still blocked in %s. Fix each reason below the way its next command says, prove the change, and finish only when 'dev-trust verify --cwd %s' passes. Do not weaken .dev-trust/ or edit run artifacts.\n%s", root, root, trustDeliveryReasonList(root, verdict))
 		argv = run.resumeArgv(message)
 		session := run.session
@@ -188,9 +205,18 @@ func trustVerdictActionable(verdict *trustDeliveryVerdict) bool {
 type agentRun struct {
 	kind    trustAgentKind
 	command []string
-	// session is the id the agent printed (or dev-trust chose); empty means
-	// resume the latest session.
+	// session is the id the agent's CLI reported (or dev-trust or the user
+	// chose); empty means resume the latest session.
 	session string
+	// unsafeSession is an id the CLI reported that is not a safe session id;
+	// the wrapper then stops instead of resuming.
+	unsafeSession string
+	// fixedSession keeps session whatever the agent prints (claude, whose id
+	// dev-trust or the user chose).
+	fixedSession bool
+	// jsonEvents is set when the agent's stdout is its CLI's JSON events, the
+	// only place a session id is read from (codex's header aside).
+	jsonEvents bool
 	// render turns the stream-json dev-trust added into the agent's text.
 	render bool
 	// stdout receives the agent's output.
@@ -220,21 +246,38 @@ func (r *agentRun) firstArgv() []string {
 	switch r.kind {
 	case agentCursor:
 		if id := flagValue(argv, "--resume"); id != "" {
-			r.session = id
+			r.setSession(id)
 		}
 		if hasFlag(argv, "-p", "--print") && flagValue(argv, "--output-format") == "" {
 			argv = append(argv, "--output-format", "stream-json")
 			r.render = true
 		}
+		format := flagValue(argv, "--output-format")
+		r.jsonEvents = format == "json" || format == "stream-json"
 	case agentClaude:
+		r.fixedSession = true
 		if id := firstNonEmpty(flagValue(argv, "--session-id"), flagValue(argv, "--resume"), flagValue(argv, "-r")); id != "" {
-			r.session = id
+			r.setSession(id)
 		} else if !hasFlag(argv, "-c", "--continue") {
 			r.session = newUUID()
 			argv = append(argv, "--session-id", r.session)
 		}
+	case agentCodex:
+		if execAt := argIndex(argv, "exec"); execAt >= 0 {
+			r.jsonEvents = hasFlag(argv[execAt+1:], "--json", "--experimental-json")
+		}
 	}
 	return argv
+}
+
+// setSession keeps id as the session to resume when it is a safe session
+// id, and records it as unsafe otherwise.
+func (r *agentRun) setSession(id string) {
+	if agentSessionIDPattern.MatchString(id) {
+		r.session, r.unsafeSession = id, ""
+		return
+	}
+	r.unsafeSession = id
 }
 
 // resumeArgv is the command that resumes the session with message:
@@ -267,7 +310,7 @@ func (r *agentRun) resumeArgv(message string) []string {
 		if r.render && flagValue(argv, "--output-format") == "" {
 			argv = append(argv, "--output-format", "stream-json")
 		}
-		return append(argv, message)
+		return append(argv, "--", message)
 	}
 	return nil
 }
@@ -323,7 +366,7 @@ func codexResumeArgv(command []string, session, message string) []string {
 	} else {
 		argv = append(argv, "--last")
 	}
-	return append(argv, message)
+	return append(argv, "--", message)
 }
 
 // dropPrompt removes the prompt from args: the word after --, else the word
@@ -440,17 +483,20 @@ func (r *agentRun) execute(root string, argv []string) (int, []byte, error) {
 	cmd.Dir = root
 	cmd.Stdin = trustStdin
 	tail := &tailBuffer{limit: 64 << 10}
-	sessions := &sessionSink{}
+	sessions := &sessionSink{kind: r.kind, json: r.jsonEvents}
 	out := r.stdout
 	if r.render {
 		out = &streamJSONRenderer{w: out}
 	}
-	cmd.Stdout = io.MultiWriter(out, tail, sessions)
-	cmd.Stderr = io.MultiWriter(trustStderr, tail, sessions)
+	stdoutLines := &lineSplitter{line: sessions.stdoutLine}
+	stderrLines := &lineSplitter{line: sessions.stderrLine}
+	cmd.Stdout = io.MultiWriter(out, tail, stdoutLines)
+	cmd.Stderr = io.MultiWriter(trustStderr, tail, stderrLines)
 	err := cmd.Run()
-	sessions.flush()
-	if r.kind != agentOther && sessions.id != "" {
-		r.session = sessions.id
+	stdoutLines.flush()
+	stderrLines.flush()
+	if !r.fixedSession && sessions.found {
+		r.setSession(sessions.id)
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -485,60 +531,115 @@ func (t *tailBuffer) Bytes() []byte {
 	return append([]byte(nil), t.buf...)
 }
 
-// sessionSink reads each output line for a session id: session_id (Claude
-// Code, cursor-agent), thread_id (codex exec --json), chat_id or chatId in
-// JSON, or Codex's "session id: <id>" text line. The last one wins.
+// sessionSink finds the session id in the agent CLI's own output, never in
+// the model's text: the first init or result event of cursor-agent's JSON
+// (session_id), the first thread.started event of codex exec --json
+// (thread_id), or the "session id:" line of the header codex exec prints to
+// stderr before any model output. Claude is never read: dev-trust keeps the
+// id it chose. The first id found wins, safe or not; the caller validates it.
 type sessionSink struct {
-	mu      sync.Mutex
-	pending []byte
-	id      string
+	mu    sync.Mutex
+	kind  trustAgentKind
+	json  bool
+	found bool
+	id    string
+	// header is codex's stderr header state: 0 before its opening rule, 1
+	// inside it, 2 after it or once stderr printed anything else first.
+	// stdout is a separate pipe, so its order against stderr is not known.
+	header int
 }
 
-func (s *sessionSink) Write(p []byte) (int, error) {
+func (s *sessionSink) take(id string) {
+	s.found, s.id = true, id
+}
+
+func (s *sessionSink) stdoutLine(line []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pending = append(s.pending, p...)
-	for {
-		i := bytes.IndexByte(s.pending, '\n')
-		if i < 0 {
-			break
-		}
-		s.line(s.pending[:i])
-		s.pending = s.pending[i+1:]
-	}
-	if len(s.pending) > 1<<20 {
-		s.pending = nil
-	}
-	return len(p), nil
-}
-
-func (s *sessionSink) flush() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.line(s.pending)
-	s.pending = nil
-}
-
-func (s *sessionSink) line(line []byte) {
 	line = bytes.TrimSpace(line)
 	if len(line) == 0 {
 		return
 	}
-	if line[0] == '{' {
-		var event map[string]any
-		if json.Unmarshal(line, &event) == nil {
-			for _, key := range []string{"session_id", "thread_id", "chat_id", "chatId", "sessionId"} {
-				if id, ok := event[key].(string); ok && strings.TrimSpace(id) != "" {
-					s.id = id
-					return
-				}
-			}
-		}
+	if s.found || !s.json || line[0] != '{' {
 		return
 	}
-	if m := agentSessionTextPattern.FindSubmatch(line); m != nil {
-		s.id = string(m[1])
+	var event struct {
+		Type      string `json:"type"`
+		Subtype   string `json:"subtype"`
+		SessionID string `json:"session_id"`
+		ThreadID  string `json:"thread_id"`
 	}
+	if json.Unmarshal(line, &event) != nil {
+		return
+	}
+	switch s.kind {
+	case agentCursor:
+		if (event.Type == "system" && event.Subtype == "init") || event.Type == "result" {
+			if event.SessionID != "" {
+				s.take(event.SessionID)
+			}
+		}
+	case agentCodex:
+		if event.Type == "thread.started" && event.ThreadID != "" {
+			s.take(event.ThreadID)
+		}
+	}
+}
+
+func (s *sessionSink) stderrLine(line []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	text := strings.TrimSpace(string(line))
+	if s.kind != agentCodex || s.json || s.found || s.header == 2 || text == "" {
+		return
+	}
+	switch {
+	case s.header == 0 && text == codexHeaderRule:
+		s.header = 1
+	case s.header == 0 && strings.HasPrefix(text, "OpenAI Codex"):
+	case s.header == 1 && text == codexHeaderRule:
+		s.header = 2
+	case s.header == 1:
+		if m := codexHeaderSessionPattern.FindStringSubmatch(text); m != nil {
+			s.take(m[1])
+		}
+	default:
+		s.header = 2
+	}
+}
+
+// lineSplitter calls line with each complete line written to it.
+type lineSplitter struct {
+	mu      sync.Mutex
+	pending []byte
+	line    func([]byte)
+}
+
+func (l *lineSplitter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pending = append(l.pending, p...)
+	for {
+		i := bytes.IndexByte(l.pending, '\n')
+		if i < 0 {
+			break
+		}
+		l.line(l.pending[:i])
+		l.pending = l.pending[i+1:]
+	}
+	if len(l.pending) > 1<<20 {
+		l.pending = nil
+	}
+	return len(p), nil
+}
+
+func (l *lineSplitter) flush() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.pending) > 0 {
+		l.line(l.pending)
+	}
+	l.pending = nil
 }
 
 // streamJSONRenderer prints the text of cursor-agent's stream-json assistant

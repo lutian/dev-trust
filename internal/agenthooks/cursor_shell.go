@@ -104,6 +104,22 @@ func UninstallCursorShellGuard(root string) (Result, bool, error) {
 	return Result{Changed: wr.Changed, Files: []string{path}}, false, nil
 }
 
+// CursorShellGuardInstalled reports whether the project's
+// .cursor/hooks.json runs the guard before shell commands.
+func CursorShellGuardInstalled(root string) (bool, error) {
+	path := filepath.Join(root, filepath.FromSlash(CursorProjectHooksRel))
+	data, exists, err := readRegularHookFile(path)
+	if err != nil || !exists {
+		return false, err
+	}
+	_, hooks, err := cursorHooksObject(path, data)
+	if err != nil {
+		return false, err
+	}
+	list, _ := hooks["beforeShellExecution"].([]any)
+	return cursorStopListContains(list, CursorShellGuardCommand), nil
+}
+
 func readRegularHookFile(path string) ([]byte, bool, error) {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {

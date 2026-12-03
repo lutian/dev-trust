@@ -21,7 +21,8 @@ const RuleImportSyntaxUnknown = "import-syntax-unknown"
 // pattern captures the imported name in its first non-empty group; the
 // separator splits the name into folders; roots are the project folders the
 // name is relative to (anywhere in the project when empty). A name starting
-// with ./ or ../ is a path relative to the importing file.
+// with ./ or ../ is a path relative to the importing file. An empty list
+// (patterns: []) declares a language without imports.
 type ImportSyntax struct {
 	Patterns  []string `yaml:"patterns"`
 	Separator string   `yaml:"separator,omitempty"`
@@ -37,8 +38,8 @@ func validateImportSyntax(syntaxes map[string]ImportSyntax) error {
 		if _, builtin := builtinImportReaders[ext]; builtin || legacyImportLanguage(ext) != langUnknown {
 			return fmt.Errorf("guardrails.import_syntax: %s already has a built-in import reader; remove the entry", ext)
 		}
-		if len(s.Patterns) == 0 {
-			return fmt.Errorf("guardrails.import_syntax: %s needs patterns", ext)
+		if s.Patterns == nil {
+			return fmt.Errorf("guardrails.import_syntax: %s needs patterns (patterns: [] declares a language without imports)", ext)
 		}
 		for _, pattern := range s.Patterns {
 			re, err := regexp.Compile(pattern)
@@ -103,7 +104,8 @@ func legacyImportLanguage(ext string) language {
 }
 
 // noImportExtensions are languages without imports between project files
-// (queries, batch files, build and make files, HTML and view templates).
+// (queries, batch and VBScript files, build and make files, HTML, XAML and
+// view templates, Gherkin features).
 var noImportExtensions = map[string]bool{}
 
 func init() {
@@ -111,6 +113,7 @@ func init() {
 		.sql .bat .cmd .awk .vim .mk .mak .cmake .gradle .sbt
 		.html .htm .xhtml .erb .ejs .eex .heex .leex .hbs .handlebars .mustache
 		.tpl .tmpl .gotmpl .jinja .jinja2 .j2 .twig .njk
+		.xaml .feature .ftl .liquid .pug .vbs
 	`) {
 		noImportExtensions[ext] = true
 	}
@@ -331,6 +334,7 @@ func (x *importIndex) targetFile(t importTarget) string {
 // resolve them: the file index and the build files that map names to
 // folders.
 type importContext struct {
+	root     string
 	index    *importIndex
 	project  projectImports
 	declared map[string]ImportSyntax
@@ -361,6 +365,7 @@ func newImportContext(root string, files []string, g Guardrails, aliases map[str
 	sorted := append([]string{}, files...)
 	sort.Strings(sorted)
 	c := &importContext{
+		root:             root,
 		index:            newImportIndex(sorted),
 		project:          readProjectImports(root, Architecture{Aliases: aliases}),
 		declared:         g.ImportSyntax,
@@ -453,8 +458,49 @@ func (c *importContext) crossFeature(ref importRef, root, feature string) (strin
 	if ref.kind == refModule {
 		return other, ref.testable
 	}
+	if len(parts) == 1 && c.rustPrivateSibling(ref, root+"/"+other) {
+		return other, true
+	}
 	return other, len(parts) >= 2
 }
+
+// rustPrivateSibling reports whether a Rust import reaches a sibling-file
+// module of a feature (<feature>/<sub>.rs) that the feature's module file
+// declares with a private mod <sub>; rather than re-exporting it with pub
+// mod. Like a nested folder module, it is the feature's internals.
+func (c *importContext) rustPrivateSibling(ref importRef, folder string) bool {
+	if ref.modStem != "mod" {
+		return false
+	}
+	target, ok := c.index.resolve(ref)
+	if !ok || target.dir || path.Dir(target.path) != folder || path.Ext(target.path) != ".rs" {
+		return false
+	}
+	sub := strings.TrimSuffix(path.Base(target.path), ".rs")
+	if sub == "mod" || sub == "lib" || sub == "main" {
+		return false
+	}
+	for _, parent := range []string{folder + "/mod.rs", folder + "/lib.rs", folder + ".rs"} {
+		if !c.index.set[parent] {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(c.root, filepath.FromSlash(parent)))
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(content), "\n") {
+			if m := rustModDeclaration.FindStringSubmatch(line); m != nil && m[2] == sub {
+				return m[1] == ""
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// rustModDeclaration is a mod declaration with its visibility (empty for a
+// private module) and name.
+var rustModDeclaration = regexp.MustCompile(`^\s*(pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;`)
 
 // importedFolder is the folder holding what ref imports. An import that
 // resolves to no project file falls back to the folder its path names.

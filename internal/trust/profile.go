@@ -32,7 +32,7 @@ var testDeclaration = regexp.MustCompile(`\bfunc Test\w*\s*\(|\bdef test_?\w*\s*
 
 var testFolders = map[string]bool{"test": true, "tests": true, "__tests__": true}
 
-var testFileName = regexp.MustCompile(`^(?:.+_test\..+|.+\.test\..+|.+\.spec\..+|test_.+\.py|.+Test\.kt|.+Test\.java|.+Tests\.swift|.+_spec\.rb)$`)
+var testFileName = regexp.MustCompile(`^(?:.+_test\..+|.+\.test\..+|.+\.spec\..+|test_.+\.(?:py|sh|bash|zsh)|.+\.bats|.+Test\.kt|.+Test\.java|.+Tests\.swift|.+_spec\.rb)$`)
 
 // EffectiveMaxFileLines returns the configured line cap or the default.
 func (g Guardrails) EffectiveMaxFileLines() int {
@@ -63,8 +63,12 @@ func CheckNewProfile(root string, cfg Config, featureMap *FeatureMap, files []st
 	maxLines := cfg.Guardrails.EffectiveMaxFileLines()
 	hasSource := map[string]bool{}
 	hasTest := map[string]bool{}
+	named := configuredTestFiles(cfg)
 	for _, rel := range files {
 		rel = filepath.ToSlash(rel)
+		if featureRoot, feature, ok := owningFeature(rel, cfg.Guardrails.FeatureRoots); ok && named(rel) {
+			hasTest[featureRoot+"/"+feature] = true
+		}
 		if !IsSourcePath(rel) {
 			continue
 		}
@@ -90,7 +94,7 @@ func CheckNewProfile(root string, cfg Config, featureMap *FeatureMap, files []st
 		if bytes.IndexByte(content, 0) >= 0 {
 			continue
 		}
-		if testOf != "" && testDeclaration.Match(content) {
+		if testOf != "" && (testDeclaration.Match(content) || shellTestExtensions[strings.ToLower(path.Ext(rel))]) {
 			hasTest[testOf] = true
 		}
 		if lines := countLines(content); lines > maxLines {
@@ -168,6 +172,34 @@ func genericFolder(rel string, g Guardrails) string {
 		}
 	}
 	return ""
+}
+
+// shellTestExtensions are scripts whose test files hold commands, not named
+// test cases: a test-named shell script is a test by itself.
+var shellTestExtensions = map[string]bool{".sh": true, ".bash": true, ".zsh": true, ".bats": true}
+
+// configuredTestFiles reports whether a project-relative file is a test the
+// configuration names: an e2e_tests glob or driver flow, a driver's JUnit
+// report glob, or a file a driver's run command names.
+func configuredTestFiles(cfg Config) func(string) bool {
+	globs := cfg.E2EPatterns()
+	runFiles := map[string]bool{}
+	for _, d := range cfg.Drivers {
+		globs = append(globs, d.JUnit...)
+		for _, arg := range d.Run {
+			for _, word := range strings.FieldsFunc(arg, func(r rune) bool {
+				return r == ' ' || r == '\t' || r == '\n' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')' || r == '\'' || r == '"' || r == '='
+			}) {
+				clean := path.Clean(strings.TrimPrefix(word, "./"))
+				if clean != "." && !strings.HasPrefix(clean, "../") && !path.IsAbs(clean) {
+					runFiles[clean] = true
+				}
+			}
+		}
+	}
+	return func(rel string) bool {
+		return runFiles[rel] || MatchesAnyGlob(rel, globs)
+	}
 }
 
 // IsTestPath reports whether a project-relative path is a test: inside a

@@ -172,17 +172,24 @@ COMMANDS
             the delivery verdict as verify does. While it is blocked by
             reasons an agent can fix, resume the same session with the
             reasons and their next commands, up to --max-resumes times
-            (default 5): cursor-agent --resume <chatId> -p <message>; codex
-            exec resume <session-id> <message> (--last when no id was seen);
-            claude --resume <session-id> -p <message>. The session id comes
-            from the agent's json or stream-json output (session_id,
-            thread_id) or Codex's "session id:" line; for cursor-agent -p
-            without --output-format, dev-trust adds stream-json and prints
-            its text; for claude it passes --session-id when none is given.
-            Other commands run once and are not resumed. Exits 0 passed, 1
-            still blocked (the last reasons are printed), 3 paused (also when
-            the agent stops at its usage limit), 4 needs your decision.
-            --json prints the final dev-trust.delivery/v1 verdict
+            (default 5): cursor-agent --resume <chatId> -p -- <message>;
+            codex exec resume <session-id> -- <message> (--last when no id
+            was seen); claude --resume <session-id> -p -- <message>. The
+            session id comes only from the agent CLI's own output: the first
+            init or result event of cursor-agent's json or stream-json
+            (session_id), the first thread.started event of codex exec --json
+            (thread_id), or the "session id:" line of the header codex exec
+            prints before any model output; for claude it is always the
+            --session-id dev-trust passes (or the one you gave). An id that is
+            not a letter or digit followed by 7 or more letters, digits, _ or
+            - is never passed on: the wrapper stops with exit 1 naming it.
+            For cursor-agent -p without --output-format, dev-trust adds
+            stream-json and prints its text. Other commands run once and are
+            not resumed. Exits 0 passed, 1 still blocked (the last reasons are
+            printed), 3 paused (also when the agent stops at its usage limit),
+            4 needs your decision. --json prints only the final
+            dev-trust.delivery/v1 verdict on stdout; the agent's own output
+            then goes to stderr
   pr        Open a pull request whose body is the evidence package: refuses
             unless the branch is pushed with no unpushed commits and the
             evidence is complete, then runs 'gh pr create' against --base
@@ -221,7 +228,9 @@ COMMANDS
             the git trust state directory: passed, blocked, or paused.
             Silent when trust is off, proof exists, a human decision or
             usage limit requires stopping, or the same failure came back
-            3 times. Silence never turns a blocked or paused verdict into
+            3 times. --agent claude-code is also silent on a payload from
+            Cursor (cursor_version or workspace_roots), because Cursor runs
+            ~/.claude/settings.json hooks too and its own stop hook decides. Silence never turns a blocked or paused verdict into
             passed. The record is an observation, not a reusable approval
   session-hook
             Codex and Cursor sessionStart hook (installed with the trust-loop skill).
@@ -230,11 +239,21 @@ COMMANDS
             follows. Silent otherwise. Claude Code is unchanged
   shell-hook
             Cursor beforeShellExecution hook (in the project's
-            .cursor/hooks.json): denies git push, gh pr create and gh pr
-            merge, also inside chains (&&, ;, |), subshells and sh -c, while
+            .cursor/hooks.json): denies git push (also send-pack, http-push,
+            subtree push and git aliases that push), gh pr create and gh pr
+            merge, and gh api calls that merge or open a pull request, while
             the delivery verdict is not passed, with the reasons and their
-            next commands in user_message and agent_message; allows every
-            other command, and everything in a project that is off
+            next commands in user_message and agent_message. It reads chains
+            (&&, ;, |), subshells, sh -c, scripts piped or here-string fed to
+            a shell, eval, wrappers (nice, timeout, stdbuf, env, command,
+            exec, sudo, xargs, time, nohup, ionice, chrt), absolute paths, a
+            variable standing for git and python, node, perl or ruby
+            one-liners that mention git push or gh pr. A commit or push with
+            --no-verify is denied even when delivery passed: it skips the git
+            hooks, and a pre-push hook cannot see it. A delivery whose git
+            top level cannot be found is denied. Every other command is
+            allowed, and everything in a project that is off. check reports
+            cursor-guard-missing when on installed the guard and it is gone
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
@@ -666,6 +685,7 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 		return fmt.Errorf("trust check: %w; fix the recordings folder and rerun 'dev-trust check --cwd %s'", err, root)
 	}
 	meta = append(meta, stubViolations...)
+	meta = append(meta, cursorGuardViolations(root)...)
 	result := trust.ApplyBaseline(violations, current.WithoutRules(cfg.ModeDisabledRules()))
 	return reportTrustCheck(root, base.ref, opts, stdout, append(meta, result.Blocking...), result)
 }

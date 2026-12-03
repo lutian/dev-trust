@@ -215,4 +215,22 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
   - **T47:** the skill does not mention `dev-trust agent -- codex exec`.
   - **Passed:** T45 across nine stacks, with no regression for TS, Python or Kotlin; agent exit codes and bounded loop; guard install and remove; the skill's commands.
   - **Correction batch:** this blocker, the L39 findings (a)-(c), the guard bypasses and fail-closed cases, the T45 file types and the skill note.
+- L41 (2026-12-03) — Correction batch for L39 and L40.
+  - **(1) Session ids:**
+    - An id must match `^[0-9A-Za-z][0-9A-Za-z_-]{7,}$`.
+    - Ids are read only from the CLI's own first JSON event (cursor init or result, codex thread.started), or from the codex stderr header between its `--------` lines. claude always keeps dev-trust's `--session-id`.
+    - An unsafe id stops the wrapper with exit 1, and `--` now precedes the message.
+  - **(2)** With `agent --json`, the agent's text goes to stderr.
+  - **(3)** `stop-hook --agent claude-code` is silent for Cursor payloads (`cursor_version` or `workspace_roots`).
+  - **(4)** `feature-without-test` sees shell tests and files named by e2e_tests, driver flows, junit globs or run.
+  - **(5) Guard:**
+    - It strips wrappers and absolute paths, and catches send-pack, http-push, subtree push, git and shell aliases, `$var` forms, `gh api` merge, mergePullRequest and createPullRequest, commands fed into a shell (pipe, here-string, heredoc), eval, and interpreter one-liners.
+    - `--no-verify` with push or commit is always denied, and a missing top level is denied.
+    - check and verify report `cursor-guard-missing`.
+    - Bypasses still open: `bash script.sh` and `source`, `git commit -n`, `-c core.hooksPath` after delivery passes, encoded or remote input fed to sh, and variable-built words. The backstops are the pre-push hook and the required CI check.
+  - **(6) Imports and comments:** `.xaml`, `.feature`, `.ftl`, `.liquid`, `.pug` and `.vbs` have no imports and now have comment syntaxes; `.pb` is non-source. `patterns: []` is allowed. A Rust sibling module declared with a non-pub `mod` is private.
+  - **(7) Skill:** it now mentions `dev-trust agent -- codex exec`.
+  - **Checks:** each item was RED first. Parent spot check passes.
+  - **Risk:** items 2 and 3.
+  - **Next:** a limited recheck of the L40 blocker.
 
