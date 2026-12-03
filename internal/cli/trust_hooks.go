@@ -119,6 +119,9 @@ func installTrustHooks(root, dir string, stdout io.Writer) error {
 		}
 		_, _ = fmt.Fprintf(stdout, "trust hooks: %s\n", hook.status)
 	}
+	if cursorInstalled() {
+		return installCursorShellGuard(root, stdout)
+	}
 	return nil
 }
 
@@ -149,7 +152,7 @@ func uninstallTrustHooks(root, dir string, stdout io.Writer) error {
 			_, _ = fmt.Fprintf(stdout, "trust hooks: removed from %s\n", name)
 		}
 	}
-	return nil
+	return uninstallCursorShellGuard(root, stdout)
 }
 
 func writeHookFile(path, content string, mode os.FileMode) error {

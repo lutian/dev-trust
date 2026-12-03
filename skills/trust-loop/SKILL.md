@@ -31,8 +31,9 @@ Never make a block go away by weakening the guard: do not disable a rule, raise 
 
    | Rule | What you do |
    |------|-------------|
-   | a guardrail (`no-code-comments`, `feature-isolation`, `custom-*`, ...) | fix the code that breaks it; `no-code-comments` holds in every language: name the code instead of commenting it. A doc comment (`///`, `/** */`) counts only right above a declaration, never inside a function body; in Go the comment's first word must be the declared name |
+   | a guardrail (`no-code-comments`, `feature-isolation`, `custom-*`, ...) | fix the code that breaks it; `no-code-comments` holds in every language: name the code instead of commenting it. `feature-isolation` holds in every stack: import another feature only from its top folder, never from a folder nested inside it. A doc comment (`///`, `/** */`) counts only right above a declaration, never inside a function body; in Go the comment's first word must be the declared name |
    | `comment-syntax-unknown` | declare the file's real comment markers under `guardrails.comment_syntax` in `.dev-trust/trust.yaml`, as the message shows, then rerun the check |
+   | `import-syntax-unknown` | `feature-isolation` and the architecture check read imports in any stack; this language has no reader. Declare its real import form under `guardrails.import_syntax` in `.dev-trust/trust.yaml`, as the message shows (`patterns` capture the imported name, `separator` splits it into folders, `roots` are the folders it is relative to), then rerun the check |
    | `baseline-growth`, `guardrails-weakened` | undo the change that grew the baseline or weakened the guard |
    | `feature-map-stale` | update the feature map with `trust-feature-map` |
    | `e2e-test-changed` | if the edit is required by a spec, add the entry to `.dev-trust/test-changes.yaml` naming that spec; otherwise restore the test |
@@ -46,6 +47,8 @@ Never make a block go away by weakening the guard: do not disable a rule, raise 
 5. Run `dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"` on a clean, committed tree (see [Choosing the Arguments](#choosing-the-arguments)). Each missing part it lists is another block: fix it and rerun. A driver with screens (`playwright`, `android`, or `command` with `ui: true`) must leave both a video and a screenshot of the real screen; a text log is not evidence. Videos must decode with `ffprobe` (FFmpeg on `PATH`) and screenshots must decode as images; a missing `ffprobe` blocks the proof, and installing it needs the user's approval. Do not skip `trust-feedback-loop` or `trust-feature-map`. A missing feature map fails `trust check`.
 
    The stop hook checks the same bar on every runtime: after `trust check` passes, it requires a passing run and evidence for the current clean commit, with both video and screenshot for screen drivers, and a run whose artifacts still match its manifest (an artifact edited or deleted after the run blocks as `proof-changed`: rerun the `dev-trust run ... --changed` command it gives, then `dev-trust evidence`; never touch a run's artifacts), and records the verdict (`passed`, `blocked` or `paused`) in `delivery.json` under the git directory's `dev-trust/` folder. Claude Code and Codex block the stop. On Cursor the hook cannot block: when your turn completes, it sends the gap back as the next message (the `stop` entry in Cursor's `hooks.json`), and the always-on rule `dev-trust.mdc` plus a `sessionStart` hook state the same bar. Treat that message as a block and keep going.
+
+   Headless `cursor-agent -p` never runs the stop hook. There the user runs you inside `dev-trust agent -- cursor-agent -p "<task>"`: when you exit, it decides the same verdict and resumes your chat with a message that starts with `dev-trust: delivery is still blocked` and lists each reason with its `next` command. Treat it exactly like a stop-hook block: run each `next` command, fix what it reports, and finish only when `dev-trust verify --cwd <project-root>` passes. Inside Cursor a shell guard denies `git push`, `gh pr create` and `gh pr merge` while delivery is not passed; the denial lists the same reasons. Do not route around it (another shell, an alias, a script): prove the change, then push.
 6. Commit the feature branch when the task authorizes commits. Push and open a pull request only with separate authorization for publishing; then run `dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"`. Never merge: merging is the user's step.
 
 ## When the Loop Was Wrong
@@ -103,4 +106,5 @@ dev-trust env up|down --cwd <project-root> --feature <name>
 dev-trust run --cwd <project-root> --feature <name> --changed [--json]
 dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"
 dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file> --risk "<summary>"
+dev-trust verify --cwd <project-root> [--json]
 ```

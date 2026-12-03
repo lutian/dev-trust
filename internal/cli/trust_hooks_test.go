@@ -25,6 +25,7 @@ func readHook(t *testing.T, dir, name string) (string, os.FileMode) {
 
 func TestRunTrustHooksInstallCreatesExecutableHooksIdempotently(t *testing.T) {
 	root := newTrustGitRoot(t)
+	pathWithGit(t, false)
 	hooks := filepath.Join(root, ".git", "hooks")
 
 	out, err := runTrustCapture("hooks", "install", "--cwd", root)
@@ -101,6 +102,7 @@ func TestRunTrustHooksInstallRefusesNonShellHookWithoutWriting(t *testing.T) {
 
 func TestRunTrustHooksUninstallRemovesOnlyTheBlock(t *testing.T) {
 	root := newTrustGitRoot(t)
+	pathWithGit(t, false)
 	hooks := filepath.Join(root, ".git", "hooks")
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatal(err)

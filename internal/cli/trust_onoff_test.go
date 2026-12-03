@@ -282,7 +282,7 @@ func onWithFakeRuntime(t *testing.T, binary string) (string, string, string) {
 func TestTrustOnTellsHowToTrustTheCodexHooks(t *testing.T) {
 	out, home, _ := onWithFakeRuntime(t, "codex")
 
-	want := "dev-trust: Codex runs only hooks you trust; open `codex` once in this project and approve the dev-trust hooks when it asks (or run it with `--dangerously-bypass-hook-trust` only in a disposable sandbox)"
+	want := "dev-trust: Codex runs only hooks you approve, and skips the dev-trust hooks until you do. Once per machine: open `codex`, type `/hooks`, and trust the `dev-trust session-hook` and `dev-trust stop-hook` entries; Codex asks again only when a hook changes. Headless runs can use `dev-trust agent -- codex exec \"<task>\"`, which checks delivery after the agent stops."
 	if !strings.Contains(out, want) {
 		t.Fatalf("on output lacks the Codex hook trust step:\n%s", out)
 	}
@@ -308,12 +308,12 @@ func TestTrustOnTellsHowToMakeGitWritableInTheCodexSandbox(t *testing.T) {
 	}
 }
 
-// L33: cursor-agent -p never runs the stop hook; on says what enforces
-// delivery in headless Cursor.
+// L33, S33: cursor-agent -p never runs the stop hook; on recommends the
+// dev-trust agent wrapper for headless Cursor.
 func TestTrustOnTellsThatHeadlessCursorSkipsTheStopHook(t *testing.T) {
 	out, _, _ := onWithFakeRuntime(t, "cursor-agent")
 
-	want := "dev-trust: cursor-agent -p does not run the stop hook, so in headless Cursor delivery is enforced by the always-on rule, dev-trust verify, the git hooks and the CI gate"
+	want := "dev-trust: cursor-agent -p does not run the stop hook; for headless runs use `dev-trust agent -- cursor-agent -p \"<task>\"`"
 	if !strings.Contains(out, want) {
 		t.Fatalf("on output lacks the headless Cursor note:\n%s", out)
 	}

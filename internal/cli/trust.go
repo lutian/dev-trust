@@ -42,6 +42,8 @@ USAGE
   dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file>
                     [--risk <summary>] [--base-ref <ref>] [--json]
   dev-trust verify --cwd <project-root> [--json]
+  dev-trust agent [--cwd <project-root>] [--max-resumes <n>] [--json]
+                  -- <agent-command>...
   dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>]
                 [--approved-by <login>]
   dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file>
@@ -54,6 +56,7 @@ USAGE
                    [--dev-trust-ref <branch-or-tag>] [--force]
   dev-trust stop-hook --agent <claude-code|codex|cursor>
   dev-trust session-hook --agent <codex|cursor>
+  dev-trust shell-hook --agent cursor
 
 COMMANDS
   on        Switch dev-trust on in a project: create .dev-trust/trust.yaml
@@ -68,12 +71,15 @@ COMMANDS
             codex asks; on never writes trust) and the config line that
             makes .git writable in the workspace-write sandbox:
             sandbox_workspace_write.writable_roots = ["<root>/.git"].
-            For Cursor it notes that cursor-agent -p skips the stop hook, so
-            headless delivery rests on the always-on rule, verify, the git
-            hooks and the CI gate
-  off       Switch it off: set enabled: false and remove the git hooks; the
-            config, evidence and user-level agent hooks and skills stay, and
-            do nothing in a project that is off
+            For Cursor it notes that cursor-agent -p skips the stop hook and
+            recommends dev-trust agent -- cursor-agent -p "<task>" for
+            headless runs; with Cursor present, hooks install (and so on)
+            also adds the Cursor shell guard to the project's
+            .cursor/hooks.json (listed in .git/info/exclude when dev-trust
+            creates the file)
+  off       Switch it off: set enabled: false and remove the git hooks and the
+            Cursor shell guard; the config, evidence and user-level agent
+            hooks and skills stay, and do nothing in a project that is off
   init      Create .dev-trust/trust.yaml and record existing violations in
             .dev-trust/guardrails-baseline.txt; mode is legacy when the
             project already has application code, else new
@@ -97,7 +103,9 @@ COMMANDS
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell
-            hooks; refuses non-shell, non-executable, or symlinked hooks)
+            hooks; refuses non-shell, non-executable, or symlinked hooks), and
+            the Cursor shell guard (installed only when Cursor is present;
+            uninstall always removes it)
   pre-push  Read git pre-push refs on stdin and check the committed files of
             the checked-out branch against the newest commit the remote
             already has; refuses while tracked files have uncommitted changes
@@ -159,6 +167,22 @@ COMMANDS
             deleted run artifact blocks with reason proof-changed and the
             rerun command as next. --json prints the dev-trust.delivery/v1
             verdict
+  agent     Run an agent command in the project (stdin, stdout and stderr
+            pass through; --cwd defaults to the current folder), then decide
+            the delivery verdict as verify does. While it is blocked by
+            reasons an agent can fix, resume the same session with the
+            reasons and their next commands, up to --max-resumes times
+            (default 5): cursor-agent --resume <chatId> -p <message>; codex
+            exec resume <session-id> <message> (--last when no id was seen);
+            claude --resume <session-id> -p <message>. The session id comes
+            from the agent's json or stream-json output (session_id,
+            thread_id) or Codex's "session id:" line; for cursor-agent -p
+            without --output-format, dev-trust adds stream-json and prints
+            its text; for claude it passes --session-id when none is given.
+            Other commands run once and are not resumed. Exits 0 passed, 1
+            still blocked (the last reasons are printed), 3 paused (also when
+            the agent stops at its usage limit), 4 needs your decision.
+            --json prints the final dev-trust.delivery/v1 verdict
   pr        Open a pull request whose body is the evidence package: refuses
             unless the branch is pushed with no unpushed commits and the
             evidence is complete, then runs 'gh pr create' against --base
@@ -204,6 +228,13 @@ COMMANDS
             When the project has trust enabled, prints additional_context
             that puts the agent in the same development loop Claude Code
             follows. Silent otherwise. Claude Code is unchanged
+  shell-hook
+            Cursor beforeShellExecution hook (in the project's
+            .cursor/hooks.json): denies git push, gh pr create and gh pr
+            merge, also inside chains (&&, ;, |), subshells and sh -c, while
+            the delivery verdict is not passed, with the reasons and their
+            next commands in user_message and agent_message; allows every
+            other command, and everything in a project that is off
 
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
@@ -252,11 +283,29 @@ init never replaces an existing configuration. check skips a disabled project
 unless the base revision had it enabled. Guardrails: no-code-comments,
 feature-isolation, react-no-use-effect, compose-no-side-effects,
 fastapi-router-no-db; override them under guardrails: in .dev-trust/trust.yaml
-(disable, feature_roots, custom, comment_syntax). no-code-comments reads
+(disable, feature_roots, custom, comment_syntax, import_syntax).
+no-code-comments reads
 every source file whatever its language; a project file of a language with
 no known comment syntax fails closed with comment-syntax-unknown until
 guardrails.comment_syntax declares its markers, for example
-comment_syntax: {".xyz": {line: ["//"], block: [["/*", "*/"]]}}. A doc
+comment_syntax: {".xyz": {line: ["//"], block: [["/*", "*/"]]}}.
+feature-isolation (mode new, every file under a feature root) and the
+legacy architecture check read imports in any stack: TypeScript and
+JavaScript, Python, Kotlin, Java, Groovy, Scala, Go (through go.mod), C#,
+VB and F# (namespaces under the .csproj folder), Rust (crate, self, super,
+mod), Swift (modules; @testable reaches internals), Dart, PHP (PSR-4 from
+composer.json, require/include), Ruby, Elixir, C and C++ ("..." includes),
+Haskell, Erlang, Lua, Perl, R, Julia, Clojure, Lisp, Zig, OCaml, Nim,
+Crystal, Starlark, Solidity, PowerShell, shell, Tcl, Nix, Bicep and style
+sheets. A package maps to its folder; a feature's public surface is its top
+folder and anything in a nested folder is private. A source language with no
+import reader fails closed with import-syntax-unknown until
+guardrails.import_syntax declares it, for example
+import_syntax: {".xyz": {patterns: ["^\\s*import\\s+([\\w.]+)"], separator: ".", roots: ["src"]}}
+(the first group of a pattern is the imported name; roots are the folders
+names are relative to; a name starting with ./ is relative to the file).
+SQL, batch, make and build scripts and HTML or view templates have no
+imports. A doc
 comment (///, /** */) counts only right above a declaration outside a
 function body, //! and /*! also at the top of a file; in Go, a comment
 right above a declaration counts only when its first word is the declared
@@ -266,8 +315,8 @@ extension when they have one). Files over 1 MiB
 or containing NUL bytes are not checked. Relative to the base revision, check reports
 baseline-growth when the baseline adds or raises an entry and
 guardrails-weakened when the configuration disables the layer or a rule,
-removes a feature root, or removes or changes a custom rule or a comment
-syntax, and when the feature map drops coverage: a feature loses a driver
+removes a feature root, or removes or changes a custom rule, a comment
+syntax or an import syntax, and when the feature map drops coverage: a feature loses a driver
 link, an ignore glob is added, a feature is removed while files still match
 its paths, or paths or roots narrow so a file stops being covered. Adding
 features or drivers, moving a feature with its files and removing a feature
@@ -371,6 +420,12 @@ func RunTrust(args []string, stdout io.Writer) error {
 	}
 	if args[0] == "session-hook" {
 		return runTrustSessionHook(args, os.Stdin, stdout)
+	}
+	if args[0] == "shell-hook" {
+		return runTrustShellHook(args, os.Stdin, stdout)
+	}
+	if args[0] == "agent" {
+		return runTrustAgent(args, stdout)
 	}
 	if len(args) < 3 || args[1] != "--cwd" || strings.TrimSpace(args[2]) == "" {
 		return usageError(trustUsage, args)

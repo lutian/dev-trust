@@ -56,6 +56,8 @@ Naming rule: no name of the previous host project appears anywhere in this repos
   - **Unknown languages:** in mode new, an unknown language fails closed until `trust.yaml` declares its import syntax.
 - S36 — README per agent (L36), user, verbatim: "Tem que colocar tudo isso no readme e explicar para os 3 agents coding (claude code, codex e cursor) como seria para cada um numa secção".
 
+- S37 — Install through an agent (L37), user, verbatim: "Um ponto mais: te gente preguiçosa que só quer instalar via agente, seria bom criar uma skill para o agente fazer a instalação sozinho e adicionar no readme na seçao de instalação". A skill `skills/install-dev-trust/SKILL.md` (not embedded or installed by `on`; agents read it from the repo) installs the binary, puts it on PATH, runs `on`, relays the runtime notes and verifies. The README install section gives a prompt to paste into an agent.
+
 ## Tasks
 
 ### Carried, pending
@@ -78,10 +80,11 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
 - T40 [S27, S28] — `dev-trust on|off`. Route: inline. Status: done (L8). Risk: item 5 (writes the user's agent config); independent verification batched with T41.
 - T41 [S30, S20, S6] — pull_request_target gate (the protection half of T23). Route: inline. Status: done (L9). Risk: item 2 (CI runs PR code under pull_request_target), item 5 (CI).
 - T42 [S26-S28, S31, S32] — README: install, on/off, commands, CI. Route: inline, after T39-T41. Status: done (L35).
-- T43 [S33] — Cursor: `dev-trust agent` wrapper, beforeShellExecution push guard, live check of interactive cursor-agent. Route: delegated writer (parallel with T45), then a live check. Status: pending.
-- T44 [S34] — Codex manual hook approval explained by `on` (`/hooks`). Route: inline. Status: pending.
-- T45 [S35] — Import isolation for any stack. Route: delegated writer (parallel with T43). Status: pending.
+- T43 [S33] — Cursor: `dev-trust agent` wrapper, beforeShellExecution push guard, live check of interactive cursor-agent. Route: delegated writer (parallel with T45), then a live check. Status: code done (L38); live check running.
+- T44 [S34] — Codex manual hook approval explained by `on` (`/hooks`). Route: inline. Status: done (L37); README part with T46.
+- T45 [S35] — Import isolation for any stack. Route: delegated writer (parallel with T43). Status: done (L38).
 - T46 [S36, S32] — README: one section per agent (Claude Code, Codex, Cursor), plus T43-T45. Route: inline or delegated after T43-T45. Status: pending.
+- T47 [S37] — install-dev-trust skill plus README prompt. Route: inline. Status: skill written (L37); README part with T46.
 
 ## Log
 - L1 (2026-12-02) — User asked for an isolated project installed at user level with an ON/OFF command per project, usable with any harness (quotes in S26-S28; the rest of the message named the previous host project and is redacted).
@@ -175,4 +178,25 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
     - Codex docs say: "Before a non-managed hook can run, Codex requires you to review and trust the exact hook definition"; trust is given through `/hooks`, and the stored hash is undocumented (the obvious sha256 forms did not match).
   - **User answer, verbatim:** "1. Cursor, ok / 2. Codex, melhor deixar para aprovar os hooks a mão (agora entendi o que é) / 3. ok / Tem que colocar tudo isso no readme e explicar para os 3 agents coding (claude code, codex e cursor) como seria para cada um numa secção".
   - **Next:** S33-S36 and T43-T46 added.
+- L37 (2026-12-03) — User, verbatim: "Um ponto mais: te gente preguiçosa que só quer instalar via agente, seria bom criar uma skill para o agente fazer a instalação sozinho e adicionar no readme na seçao de instalação".
+  - **Skill:** `skills/install-dev-trust/SKILL.md` covers the project, the requirements, `go install`, PATH, `on` and its notes, then verify and report. It stops before installing Go, editing agent configs, git init, commits, pushes or `ci init`. It is not in skills.FS, because it is used before install.
+  - **T44:** `on`'s Codex note now gives the manual approval: open `codex`, type `/hooks`, trust the `dev-trust session-hook` and `dev-trust stop-hook` entries, once per machine, plus `dev-trust agent -- codex exec` for headless runs. RED/GREEN on TestTrustOnTellsHowToTrustTheCodexHooks.
+- L38 (2026-12-03) — Two parallel writers with disjoint surfaces; shared hunks only in cli/trust.go help and the trust-loop skill.
+  - **T43:**
+    - **`dev-trust agent [--cwd] [--max-resumes N] [--json] -- <cmd>`** runs the agent, then the shared delivery verdict, and resumes the same session with the reasons and their `next` while delivery is blocked (default N 5). Session ids are read per agent: cursor-agent `session_id` from stream-json; codex `thread_id` from --json, or its `session id:` stderr line; claude `session_id`, or its own `--session-id`. Exit codes are 0/1/3/4; a usage-limit exit counts as paused. Not checked live: how codex `exec resume` rewrites flags.
+    - **`dev-trust shell-hook --agent cursor`** is a beforeShellExecution guard in the project's `.cursor/hooks.json`. That file is listed in `.git/info/exclude` when dev-trust creates it, and `off` and `hooks uninstall` remove the guard. While the verdict is not passed, it denies `git push` and `gh pr create|new|merge`, also inside chains, pipes, subshells and `sh -c`. The response format, `{"permission":"deny","user_message":...}`, comes from the local cursor-agent bundle.
+    - RED tests were observed only as compile failures.
+  - **T45:** import readers for about 30 stacks, each mapping imports to folders:
+    - Java, Groovy and Scala: package suffix.
+    - Go: go.mod.
+    - C#, VB and F#: the root namespace from the project file.
+    - Rust: crate, self and super.
+    - Swift: module granularity.
+    - Dart: `package:` to lib/.
+    - PHP: PSR-4.
+    - Ruby, Elixir and C/C++: their own rules.
+    - Others are listed in the writer report.
+    In mode new under a feature root, and in legacy inside a layer, a language with no reader fails as `import-syntax-unknown` until `guardrails.import_syntax` declares one. Removing or changing a declared syntax is an approvable weakening. RED: 5 CLI tests failed first. Assumptions: Rails autoloading is not seen; OCaml and Erlang modules resolve by file name.
+  - **Checks:** the parent spot check passes (vet, gofmt, `go test ./...`, grep).
+  - **Risk:** item 3 (import_syntax config, shared fileImports code; new hooks in Cursor's project file).
 

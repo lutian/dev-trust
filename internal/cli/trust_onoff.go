@@ -115,7 +115,7 @@ func trustOn(root, hooksDir string, stdout io.Writer) error {
 func printRuntimeNotes(id runtime.ID, root, home string, stdout io.Writer) {
 	switch id {
 	case runtime.Codex:
-		_, _ = fmt.Fprintln(stdout, "dev-trust: Codex runs only hooks you trust; open `codex` once in this project and approve the dev-trust hooks when it asks (or run it with `--dangerously-bypass-hook-trust` only in a disposable sandbox)")
+		_, _ = fmt.Fprintln(stdout, "dev-trust: Codex runs only hooks you approve, and skips the dev-trust hooks until you do. Once per machine: open `codex`, type `/hooks`, and trust the `dev-trust session-hook` and `dev-trust stop-hook` entries; Codex asks again only when a hook changes. Headless runs can use `dev-trust agent -- codex exec \"<task>\"`, which checks delivery after the agent stops.")
 		gitDir := filepath.Join(root, ".git")
 		if out, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
 			gitDir = filepath.Clean(strings.TrimSpace(string(out)))
@@ -123,7 +123,8 @@ func printRuntimeNotes(id runtime.ID, root, home string, stdout io.Writer) {
 		config := filepath.Join(runtime.GlobalConfigDir(runtime.Codex, home), "config.toml")
 		_, _ = fmt.Fprintf(stdout, "dev-trust: Codex's workspace-write sandbox keeps .git read-only, so the agent cannot commit or record runs; add the repository's .git as a writable root with this line at the top of %s (before any [table]), or pass it to codex with -c:\n  sandbox_workspace_write.writable_roots = [%s]\n", config, strconv.Quote(gitDir))
 	case runtime.Cursor:
-		_, _ = fmt.Fprintln(stdout, "dev-trust: cursor-agent -p does not run the stop hook, so in headless Cursor delivery is enforced by the always-on rule, dev-trust verify, the git hooks and the CI gate")
+		_, _ = fmt.Fprintln(stdout, "dev-trust: cursor-agent -p does not run the stop hook; for headless runs use `dev-trust agent -- cursor-agent -p \"<task>\"`, which checks delivery when the agent exits and resumes the same chat with the reasons until it passes")
+		_, _ = fmt.Fprintf(stdout, "dev-trust: the Cursor shell guard (beforeShellExecution in %s) blocks git push, gh pr create and gh pr merge while delivery is not passed\n", filepath.Join(root, ".cursor", "hooks.json"))
 	}
 }
 

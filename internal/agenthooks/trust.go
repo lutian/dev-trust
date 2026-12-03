@@ -22,7 +22,7 @@ Before you finish a change:
 3. A playwright or android driver must leave a video and a screenshot of the real application screen. A page drawn for the test is not the flow. A text log is not evidence. Read the feature map before choosing a control. If feature_map is missing, create the map from the code first. trust check fails until it exists.
 4. Run ` + "`dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> --risk \"<summary>\"`" + ` and finish only when it writes the package.
 
-The Cursor stop hook sends those gaps back as the next message. Do not stop while it does.
+The Cursor stop hook sends those gaps back as the next message. Do not stop while it does. Headless runs under ` + "`dev-trust agent`" + ` resume your chat with the same gaps. The shell guard denies ` + "`git push`" + `, ` + "`gh pr create`" + ` and ` + "`gh pr merge`" + ` until ` + "`dev-trust verify`" + ` passes.
 `
 
 // trustStopHookTimeout bounds one `dev-trust check` run inside the
