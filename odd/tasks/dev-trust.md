@@ -46,6 +46,16 @@ Naming rule: no name of the previous host project appears anywhere in this repos
 - S31 — No trace of the previous host project. User, verbatim with the names redacted: "só confere que nada de "[…]" nem siquera […] suba ao repositório, incluso o readme e as tasks de odd". `git grep -niE 'g[e]ntle'` over every pushed commit, and the same pattern over every commit message, finds nothing.
 - S32 — README. User, verbatim: "no final de todas as tasks vou querer que crie um readme.md bem completo explicando passo por passo como clonar o repo, instalar o dev-trust e como usar ele da forma adequada". Step by step: clone, install, switch on in a project, the loop an agent follows (check, run, evidence, lessons, gate), CI and protection, switch off.
 
+- S33 — Cursor must work with dev-trust (L36), user, verbatim: "cursor-agent funciona com dev-trust ou não? o que é que não funciona com cursor-agent? Preciso que funcione, porque trabalho em time com outras pessoas com cursor-agent"; accepted plan "1. Cursor, ok":
+  - **Test:** verify live whether interactive cursor-agent runs the stop hook.
+  - **Wrapper:** add `dev-trust agent -- <agent command>`. After the agent exits, it runs verify. While delivery is blocked, it resumes the same chat with the reason and `next`, up to a limit. It works for any runtime without a stop hook.
+  - **Push guard:** inside Cursor, block `git push` and `gh pr create` through beforeShellExecution until verify passes, if that hook runs.
+- S34 — Codex hook trust stays manual (L36), user, verbatim: "2. Codex, melhor deixar para aprovar os hooks a mão (agora entendi o que é)". `on` and the README explain how to approve with `/hooks` in Codex, once per machine.
+- S35 — Feature isolation by imports in any stack (L36), user, verbatim: ""o isolamento por imports só entende TS, python e Kotlin" mas preciso que se um projeto novo utiliza java, que aplique os mesmo principios nos guardrails (java é um exemplo, pode ser qualquer outra stack além de TS, Python e Kotlin)"; accepted plan "3. ok":
+  - **Built-in readers:** add import readers for the main stacks. Java packages map to folders.
+  - **Unknown languages:** in mode new, an unknown language fails closed until `trust.yaml` declares its import syntax.
+- S36 — README per agent (L36), user, verbatim: "Tem que colocar tudo isso no readme e explicar para os 3 agents coding (claude code, codex e cursor) como seria para cada um numa secção".
+
 ## Tasks
 
 ### Carried, pending
@@ -68,6 +78,10 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
 - T40 [S27, S28] — `dev-trust on|off`. Route: inline. Status: done (L8). Risk: item 5 (writes the user's agent config); independent verification batched with T41.
 - T41 [S30, S20, S6] — pull_request_target gate (the protection half of T23). Route: inline. Status: done (L9). Risk: item 2 (CI runs PR code under pull_request_target), item 5 (CI).
 - T42 [S26-S28, S31, S32] — README: install, on/off, commands, CI. Route: inline, after T39-T41. Status: done (L35).
+- T43 [S33] — Cursor: `dev-trust agent` wrapper, beforeShellExecution push guard, live check of interactive cursor-agent. Route: delegated writer (parallel with T45), then a live check. Status: pending.
+- T44 [S34] — Codex manual hook approval explained by `on` (`/hooks`). Route: inline. Status: pending.
+- T45 [S35] — Import isolation for any stack. Route: delegated writer (parallel with T43). Status: pending.
+- T46 [S36, S32] — README: one section per agent (Claude Code, Codex, Cursor), plus T43-T45. Route: inline or delegated after T43-T45. Status: pending.
 
 ## Log
 - L1 (2026-12-02) — User asked for an isolated project installed at user level with an ON/OFF command per project, usable with any harness (quotes in S26-S28; the rest of the message named the previous host project and is redacted).
@@ -155,4 +169,10 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
   - **L33 low finding left open:** using the previous commit as the base breaks pushed work and depends on commit order. Pre-commit and proof-missing already cover it.
   - **Checks:** RED tests with fake binaries; the parent spot check passes.
 - L35 (2026-12-03) — T42: README.md written (about 630 lines, English) and checked against the real binary in a scratch HOME. Covered: what dev-trust is, requirements, clone and install, on/off and the runtime notes, the config, a daily workflow, skill evals, CI and exemptions, exit codes and JSON, limits and security, troubleshooting, uninstall. The writer verified every command and flag against `help`; `go install ...@latest` was not run (network). Help fixed: the default of `check --base-ref` is where the branch left the default branch, not HEAD. A missing eval.models exits 1 as a config error (left as is). Every task is closed except the open items recorded in L22 (feature-root and import-isolation gaps) and L33 (no base on the default branch).
+- L36 (2026-12-03) — User questions (verbatim): "cursor-agent funciona com dev-trust ou não? ... Preciso que funcione, porque trabalho em time com outras pessoas com cursor-agent"; "codex só roda hooks que você aprovar: como aprovo um hook? ... Deberia ser automático, do mesmo jeito que claude code faz. O objetivo final de dev-trust é: "eu dou uma tarefa e o agente entrega o desenvolvimento sem furos nem atalhos um código bom e seguro com evidências""; "o isolamento por imports só entende TS, python e Kotlin ...".
+  - **Findings:**
+    - Cursor docs now redirect to the Grok Build docs, which do not document CLI hooks.
+    - Codex docs say: "Before a non-managed hook can run, Codex requires you to review and trust the exact hook definition"; trust is given through `/hooks`, and the stored hash is undocumented (the obvious sha256 forms did not match).
+  - **User answer, verbatim:** "1. Cursor, ok / 2. Codex, melhor deixar para aprovar os hooks a mão (agora entendi o que é) / 3. ok / Tem que colocar tudo isso no readme e explicar para os 3 agents coding (claude code, codex e cursor) como seria para cada um numa secção".
+  - **Next:** S33-S36 and T43-T46 added.
 
