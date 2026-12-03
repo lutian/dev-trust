@@ -183,15 +183,23 @@ func specExists(root, ref string) bool {
 }
 
 // FeatureMapWeakening reports every edit of the feature map that drops
-// coverage relative to the base revision: a feature that loses a driver link,
-// an added ignore glob, a feature removed while files still match its paths,
+// coverage relative to the base revision: a feature that loses a driver or
+// spec link, an added ignore glob, a feature removed while its files remain,
 // and paths or roots narrowed so a file stops being covered. files are the
-// project-relative files the check sees. Adding features or drivers, moving a
-// feature with its files and removing a feature whose files are gone are
-// ordinary maintenance and report nothing.
-func FeatureMapWeakening(base, current FeatureMap, files []string) []string {
+// project-relative files the check sees; movedFrom maps each of them that was
+// moved since the base to its path there, so a covered file moved where the
+// current map does not cover it drops coverage too. Adding features or
+// drivers, moving a feature with its files into a covered path and removing a
+// feature whose files are gone are ordinary maintenance and report nothing.
+func FeatureMapWeakening(base, current FeatureMap, files []string, movedFrom map[string]string) []string {
 	sorted := append([]string{}, files...)
 	sort.Strings(sorted)
+	origin := func(file string) string {
+		if from, ok := movedFrom[file]; ok {
+			return from
+		}
+		return file
+	}
 	var details []string
 	currentByName := map[string]MappedFeature{}
 	for _, f := range current.Features {
@@ -207,13 +215,22 @@ func FeatureMapWeakening(base, current FeatureMap, files []string) []string {
 		now, kept := currentByName[f.Name]
 		if !kept {
 			for _, file := range sorted {
-				if matchesFeaturePath(file, f.Paths) && !coveredWithDrivers(current, file, f.Drivers) {
-					details = append(details, fmt.Sprintf("feature %s removed while %s still matches its paths", f.Name, file))
-					break
+				from := origin(file)
+				if !matchesFeaturePath(from, f.Paths) {
+					continue
 				}
+				if (from != file && !mapCovers(base, from)) || coveredWithDrivers(current, file, f.Drivers) {
+					continue
+				}
+				if from == file {
+					details = append(details, fmt.Sprintf("feature %s removed while %s still matches its paths", f.Name, file))
+				} else {
+					details = append(details, fmt.Sprintf("feature %s removed while %s moved to %s", f.Name, from, file))
+				}
+				break
 			}
 			for _, file := range sorted {
-				if matchesFeaturePath(file, f.Paths) {
+				if matchesFeaturePath(origin(file), f.Paths) {
 					reported[file] = true
 				}
 			}
@@ -224,15 +241,29 @@ func FeatureMapWeakening(base, current FeatureMap, files []string) []string {
 				details = append(details, fmt.Sprintf("feature %s lost its driver %s", f.Name, driver))
 			}
 		}
+		for _, spec := range f.Specs {
+			if !contains(now.Specs, spec) {
+				details = append(details, fmt.Sprintf("feature %s lost its spec %s", f.Name, spec))
+			}
+		}
 	}
 	var causes []string
 	lost := map[string][]string{}
 	for _, file := range sorted {
-		if reported[file] || !mapCovers(base, file) || mapCovers(current, file) || matchesFeaturePath(file, current.Ignore) {
+		from := origin(file)
+		if reported[file] || !mapCovers(base, from) || mapCovers(current, file) || (from == file && matchesFeaturePath(file, current.Ignore)) {
 			continue
 		}
-		cause := "roots narrowed"
-		if matchesFeaturePath(file, current.Roots) {
+		cause, entry := "roots narrowed", file
+		if from != file {
+			cause, entry = "file moved out of the map", fmt.Sprintf("%s moved to %s", from, file)
+			for _, f := range base.Features {
+				if matchesFeaturePath(from, f.Paths) {
+					cause = fmt.Sprintf("feature %s file moved out of the map", f.Name)
+					break
+				}
+			}
+		} else if matchesFeaturePath(file, current.Roots) {
 			for _, f := range base.Features {
 				if matchesFeaturePath(file, f.Paths) {
 					cause = fmt.Sprintf("feature %s paths narrowed", f.Name)
@@ -243,7 +274,7 @@ func FeatureMapWeakening(base, current FeatureMap, files []string) []string {
 		if lost[cause] == nil {
 			causes = append(causes, cause)
 		}
-		lost[cause] = append(lost[cause], file)
+		lost[cause] = append(lost[cause], entry)
 	}
 	for _, cause := range causes {
 		detail := fmt.Sprintf("%s: %s is no longer covered", cause, lost[cause][0])

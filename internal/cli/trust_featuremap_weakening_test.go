@@ -110,3 +110,98 @@ func TestTrustCheckAcceptsFeatureMapMaintenance(t *testing.T) {
 		})
 	}
 }
+
+// L25: a file the base map covered drops coverage when it moves to a path the
+// current map does not cover, with or without its feature, committed in one
+// or two commits or left in the working tree, and an approval never accepts it.
+func TestTrustCheckBlocksFilesMovedOutOfTheFeatureMap(t *testing.T) {
+	itemsOnly := mapWithFeatures("roots: [web]\n", mapFeature("items", "[web/items]", "[smoke]"))
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, root string)
+		want   string
+	}{
+		"feature moved out of the roots and removed": {func(t *testing.T, root string) {
+			mkdirLib(t, root)
+			gitRun(t, root, "mv", "web/orders", "lib/orders")
+			writeProjectFile(t, root, ".dev-trust/feature-map.yaml", itemsOnly)
+			commitAll(t, root, "move orders")
+		}, "feature orders removed while web/orders/b.ts moved to lib/orders/b.ts"},
+		"feature moved and removed in two commits": {func(t *testing.T, root string) {
+			mkdirLib(t, root)
+			gitRun(t, root, "mv", "web/orders", "lib/orders")
+			commitAll(t, root, "move orders")
+			writeProjectFile(t, root, ".dev-trust/feature-map.yaml", itemsOnly)
+			commitAll(t, root, "drop orders")
+		}, "feature orders removed while web/orders/b.ts moved to lib/orders/b.ts"},
+		"feature moved and removed uncommitted": {func(t *testing.T, root string) {
+			mkdirLib(t, root)
+			if err := os.Rename(filepath.Join(root, "web", "orders"), filepath.Join(root, "lib", "orders")); err != nil {
+				t.Fatal(err)
+			}
+			writeProjectFile(t, root, ".dev-trust/feature-map.yaml", itemsOnly)
+		}, "feature orders removed while web/orders/b.ts moved to lib/orders/b.ts"},
+		"single file moved while its feature remains": {func(t *testing.T, root string) {
+			mkdirLib(t, root)
+			gitRun(t, root, "mv", "web/items/c.ts", "lib/c.ts")
+			commitAll(t, root, "move c")
+		}, "feature items file moved out of the map: web/items/c.ts moved to lib/c.ts is no longer covered"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, base := featureMapBase(t)
+			tc.change(t, root)
+
+			failing, err := blockingRules(t, root, base)
+
+			messages := strings.Join(failing[trust.RuleGuardrailsWeakened], "\n")
+			if err == nil || !strings.Contains(messages, tc.want) || !strings.Contains(messages, "git checkout "+base+" -- .dev-trust/feature-map.yaml") {
+				t.Fatalf("check = %v, failing %v; want %q failing under an approval", err, failing, tc.want)
+			}
+			if out, err := runTrustCapture("check", "--cwd", root, "--base-ref", base); err == nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("check without approval = %v\n%s\nwant %q", err, out, tc.want)
+			}
+		})
+	}
+}
+
+// L25: a spec link removed from a feature that remains drops coverage.
+func TestTrustCheckBlocksRemovedSpecLinks(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, mapWeakeningConfig)
+	writeProjectFile(t, root, "web/items/a.ts", "export const a = 1\n")
+	writeProjectFile(t, root, "docs/specs.md", "# Specs\n- S1 items show\n")
+	linked := mapWithFeatures("roots: [web]\n", mapFeature("items", "[web/items]", "[smoke]")+"    specs: [docs/specs.md#S1]\n")
+	writeProjectFile(t, root, ".dev-trust/feature-map.yaml", linked)
+	base := commitAll(t, root, "enable trust")
+	if out, err := runTrustCapture("check", "--cwd", root, "--base-ref", base); err != nil {
+		t.Fatalf("base check: %v\n%s", err, out)
+	}
+	writeProjectFile(t, root, ".dev-trust/feature-map.yaml", mapWithFeatures("roots: [web]\n", mapFeature("items", "[web/items]", "[smoke]")))
+	commitAll(t, root, "unlink spec")
+
+	failing, err := blockingRules(t, root, base)
+
+	want := "feature items lost its spec docs/specs.md#S1"
+	if messages := strings.Join(failing[trust.RuleGuardrailsWeakened], "\n"); err == nil || !strings.Contains(messages, want) {
+		t.Fatalf("check = %v, failing %v; want %q failing under an approval", err, failing, want)
+	}
+}
+
+// L25: a file deleted from the project is not a coverage drop.
+func TestTrustCheckAcceptsDeletedMappedFile(t *testing.T) {
+	root, base := featureMapBase(t)
+	gitRun(t, root, "rm", "-q", "web/items/c.ts")
+	commitAll(t, root, "delete c")
+
+	out, err := runTrustCapture("check", "--cwd", root, "--base-ref", base)
+
+	if err != nil || strings.Contains(out, trust.RuleGuardrailsWeakened) {
+		t.Fatalf("check = %v\n%s\nwant a deleted file to pass", err, out)
+	}
+}
+
+func mkdirLib(t *testing.T, root string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}

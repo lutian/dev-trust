@@ -1038,11 +1038,70 @@ func trustFeatureMapWeakening(root string, base trustBase, cfg trust.Config, fil
 	if err != nil {
 		return nil
 	}
+	movedFrom, err := trustMovedFiles(root, base.ref, trackedOnly)
+	if err != nil {
+		return []trust.Violation{{Path: rel, Rule: trust.RuleGuardrailsWeakened, Message: fmt.Sprintf("feature map %s: cannot tell which files moved since %s (%v); run 'git -C %s status', fix the git error and rerun 'dev-trust check --cwd %s'", rel, base.ref, err, root, root)}}
+	}
 	var violations []trust.Violation
-	for _, detail := range trust.FeatureMapWeakening(before, current, files) {
+	for _, detail := range trust.FeatureMapWeakening(before, current, files, movedFrom) {
 		violations = append(violations, trust.Violation{Path: rel, Rule: trust.RuleGuardrailsWeakened, Message: fmt.Sprintf("feature map %s: %s; this drops coverage, so restore it with 'git checkout %s -- %s' and rerun 'dev-trust check --cwd %s'", rel, detail, base.ref, rel, root)})
 	}
 	return violations
+}
+
+// trustMovedFiles maps each file git detects as renamed since ref to its path
+// at ref: in HEAD when trackedOnly, else in the working tree, untracked files
+// included. Untracked files are marked intent-to-add in a scratch copy of the
+// index, so the repository's own index is never written.
+func trustMovedFiles(root, ref string, trackedOnly bool) (map[string]string, error) {
+	args := []string{"-C", root, "diff", "-z", "--name-status", "--find-renames", ref}
+	var env []string
+	if trackedOnly {
+		args = append(args, "HEAD")
+	} else {
+		scratch, err := os.MkdirTemp("", "dev-trust-index-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(scratch)
+		index := filepath.Join(scratch, "index")
+		indexPath, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-path", "index").Output()
+		if err != nil {
+			return nil, err
+		}
+		if content, err := os.ReadFile(strings.TrimSpace(string(indexPath))); err == nil {
+			if err := os.WriteFile(index, content, 0o600); err != nil {
+				return nil, err
+			}
+		}
+		env = append(os.Environ(), "GIT_INDEX_FILE="+index)
+		add := exec.Command("git", "-C", root, "add", "--all", "--intent-to-add")
+		add.Env = env
+		if out, err := add.CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		}
+	}
+	diff := exec.Command("git", args...)
+	diff.Env = env
+	output, err := diff.Output()
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Split(string(output), "\x00")
+	moved := map[string]string{}
+	for i := 0; i < len(fields); i++ {
+		status := fields[i]
+		if status == "" {
+			continue
+		}
+		if strings.HasPrefix(status, "R") && i+2 < len(fields) {
+			moved[fields[i+2]] = fields[i+1]
+			i += 2
+			continue
+		}
+		i++
+	}
+	return moved, nil
 }
 
 // trustUnprovenSpecsWeakening reports every entry of the unproven specs file
