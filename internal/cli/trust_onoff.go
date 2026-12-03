@@ -141,7 +141,7 @@ func trustOff(root, hooksDir string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := clearTrustQuiet(root); err != nil {
+	if err := consumeTrustQuiet(root); err != nil {
 		return err
 	}
 	if !found || !cfg.Enabled {

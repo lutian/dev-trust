@@ -11,65 +11,82 @@ import (
 // The quiet mark keeps the stop hook from blocking right after `on`: a
 // fresh install still owes onboarding (feature map, architecture), and the
 // install skill leaves that to the user's first real task. While the work
-// tree is exactly what `on` left, the stop hook lets the agent stop; the
-// first change removes the mark for good.
-const trustQuietFile = "quiet-tree"
+// tree is exactly what `on` left, the stop hook lets the agent stop. The
+// first change, or `off`, replaces the mark with a tombstone, and a
+// tombstone is never marked again, so recreating the config cannot reopen
+// the window.
+const (
+	trustQuietFile     = "quiet-tree"
+	trustQuietConsumed = "consumed"
+)
 
 // markTrustQuiet records the work tree `on` leaves behind. Only the first
-// `on`, which creates the config, marks it: rerunning `on` mid-task must not
-// silence the hook.
+// `on`, which creates the config, calls it, and it never overwrites a mark
+// or a tombstone.
 func markTrustQuiet(root string) error {
+	path, err := trustQuietPath(root)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
+		return err
+	}
 	id, err := trustWorkTreeID(root)
 	if err != nil {
 		return err
 	}
-	state, err := trustStateDir(root)
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(state, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(state, trustQuietFile), []byte(id+"\n"), 0o644)
+	return os.WriteFile(path, []byte(id+"\n"), 0o644)
 }
 
 // trustStillQuiet reports whether the work tree is unchanged since `on`. It
-// removes the mark as soon as the tree differs, so blocking resumes for good.
+// consumes the mark as soon as the tree differs.
 func trustStillQuiet(root string) (bool, error) {
-	state, err := trustStateDir(root)
+	path, err := trustQuietPath(root)
 	if err != nil {
 		return false, err
 	}
-	path := filepath.Join(state, trustQuietFile)
-	mark, err := os.ReadFile(path)
+	content, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	mark := strings.TrimSpace(string(content))
+	if mark == trustQuietConsumed {
+		return false, nil
+	}
 	id, err := trustWorkTreeID(root)
 	if err != nil {
 		return false, err
 	}
-	if id == strings.TrimSpace(string(mark)) {
+	if id == mark {
 		return true, nil
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return false, err
-	}
-	return false, nil
+	return false, consumeTrustQuiet(root)
 }
 
-func clearTrustQuiet(root string) error {
-	state, err := trustStateDir(root)
+// consumeTrustQuiet ends the quiet window for good. `off` calls it too.
+func consumeTrustQuiet(root string) error {
+	path, err := trustQuietPath(root)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(state, trustQuietFile)); err != nil && !os.IsNotExist(err) {
-		return err
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil
 	}
-	return nil
+	return os.WriteFile(path, []byte(trustQuietConsumed+"\n"), 0o644)
+}
+
+func trustQuietPath(root string) (string, error) {
+	state, err := trustStateDir(root)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(state, trustQuietFile), nil
 }
 
 // trustWorkTreeID identifies HEAD plus every tracked and untracked file the

@@ -251,7 +251,7 @@ Any other command runs once and is not resumed. A session id that is not a lette
 
 **One-time setup.** None. Claude Code runs the hook as soon as `on` writes it.
 
-**Interactive.** Give the task as usual. When the agent tries to finish while delivery is blocked (for example `proof-missing` after its commit), the stop hook returns `{"decision":"block",...}` with the reason and the `next` command. The agent keeps working: it runs `dev-trust run --changed` and `dev-trust evidence` on its own, and the next stop is allowed once `verify` passes. Claude Code labels every block as a "stop hook problem", even though the hook exited 0 with valid JSON. That label is expected. Right after the first `dev-trust on`, the hook lets the agent stop while the work tree is exactly what `on` left, so installing does not turn into onboarding. The first change ends that for good, and running `on` again never restores it.
+**Interactive.** Give the task as usual. When the agent tries to finish while delivery is blocked (for example `proof-missing` after its commit), the stop hook returns `{"decision":"block",...}` with the reason and the `next` command. The agent keeps working: it runs `dev-trust run --changed` and `dev-trust evidence` on its own, and the next stop is allowed once `verify` passes. Claude Code labels every block as a "stop hook problem", even though the hook exited 0 with valid JSON. That label is expected. Right after the first `dev-trust on`, the hook lets the agent stop while the work tree is exactly what `on` left, so installing does not turn into onboarding. The first change or `off` ends that for good. Running `on` again, even after deleting `.dev-trust/`, never restores it.
 
 **Headless.**
 

@@ -539,3 +539,26 @@ func TestTrustStopHookKeepsBlockingWhenOnRunsAgainOnAnEnabledProject(t *testing.
 		t.Fatalf("after on ran again: out = %q, err = %v; want a block", out, err)
 	}
 }
+
+func TestTrustStopHookKeepsBlockingWhenTheConfigIsRecreatedAfterTheQuietWindow(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	writeProjectFile(t, root, "web/b.ts", "const b = 1\n")
+	if out, _ := runStopHook(t, "claude-code", stopPayload(root, "changed")); !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("after a change: out = %q, want a block", out)
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".dev-trust")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on again: %v\n%s", err, out)
+	}
+
+	if out, _ := runStopHook(t, "claude-code", stopPayload(root, "recreated")); !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("after recreating the config: out = %q, want a block", out)
+	}
+}
