@@ -52,6 +52,10 @@ type Guardrails struct {
 	// does not know, by file extension; removing or changing one is
 	// guardrails-weakened.
 	CommentSyntax map[string]CommentSyntax `yaml:"comment_syntax,omitempty"`
+	// ImportSyntax declares how languages dev-trust does not know write
+	// their imports, by file extension; removing or changing one is
+	// guardrails-weakened.
+	ImportSyntax map[string]ImportSyntax `yaml:"import_syntax,omitempty"`
 }
 
 // CustomRule blocks code lines (comments and string contents excluded)
@@ -105,6 +109,9 @@ func (g Guardrails) Validate() error {
 		}
 	}
 	if err := validateCommentSyntax(g.CommentSyntax); err != nil {
+		return err
+	}
+	if err := validateImportSyntax(g.ImportSyntax); err != nil {
 		return err
 	}
 	if g.MaxFileLines < 0 {
@@ -169,6 +176,7 @@ func Check(root string, g Guardrails, files []string) ([]Violation, error) {
 	}
 
 	var violations []Violation
+	var imports *importContext
 	for _, rel := range files {
 		rel = filepath.ToSlash(rel)
 		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
@@ -200,8 +208,15 @@ func Check(root string, g Guardrails, files []string) ([]Violation, error) {
 				violations = append(violations, Violation{Path: rel, Rule: RuleCommentSyntaxUnknown, Message: commentSyntaxUnknownMessage(root, rel)})
 			}
 		}
-		if lang != langUnknown {
-			checkFeatureIsolation(rel, lang, src, g.FeatureRoots, add)
+		if isoLang := legacyImportLanguage(strings.ToLower(path.Ext(rel))); isoLang != langUnknown {
+			checkFeatureIsolation(rel, isoLang, src, g.FeatureRoots, add)
+		} else if featureRoot, feature, ok := owningFeature(rel, g.FeatureRoots); ok && !disabled[RuleFeatureIsolation] {
+			if imports == nil {
+				imports = newImportContext(root, files, g, nil)
+			}
+			if !imports.checkIsolation(rel, featureRoot, feature, src, string(content), add) {
+				violations = append(violations, Violation{Path: rel, Rule: RuleImportSyntaxUnknown, Message: importSyntaxUnknownMessage(root, rel, "feature isolation")})
+			}
 		}
 		switch lang {
 		case langTypeScript:
@@ -354,14 +369,14 @@ func checkFeatureIsolation(rel string, lang language, src scannedSource, roots [
 		return
 	}
 	report := func(line int, other string) {
-		add(line, RuleFeatureIsolation, fmt.Sprintf("feature %q imports private internals of feature %q; import only its public top level", feature, other))
+		add(line, RuleFeatureIsolation, isolationMessage(feature, other))
 	}
 	for i, code := range src.code {
 		line := i + 1
 		switch lang {
 		case langTypeScript:
 			for _, m := range tsImport.FindAllStringSubmatchIndex(src.lines[i], -1) {
-				if strings.TrimSpace(code[m[0]:m[0]+4]) == "" {
+				if m[0]+4 > len(code) || strings.TrimSpace(code[m[0]:m[0]+4]) == "" {
 					continue
 				}
 				spec := src.lines[i][m[2]:m[3]]

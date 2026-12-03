@@ -152,11 +152,37 @@ func CheckArchitecture(root string, cfg Config, files []string) ([]Violation, er
 	}
 	sorted := append([]string{}, files...)
 	sort.Strings(sorted)
-	index := newProjectIndex(sorted)
-	project := readProjectImports(root, arch)
+	imports := newImportContext(root, sorted, cfg.Guardrails, arch.Aliases)
 	var violations []Violation
+	layerImports := func(file string, layer ArchitectureLayer) error {
+		found, err := fileImports(root, file, imports)
+		if err != nil {
+			return err
+		}
+		for _, imp := range found {
+			if imp.unknown {
+				violations = append(violations, Violation{Path: file, Rule: RuleImportSyntaxUnknown, Message: importSyntaxUnknownMessage(root, file, "the architecture check")})
+				continue
+			}
+			if imp.unresolved != "" {
+				violations = append(violations, Violation{Path: file, Line: imp.line, Rule: RuleArchitectureViolation, Message: fmt.Sprintf("import %q names this project but does not resolve to a project file; fix the import path so the layer check can see it", imp.unresolved)})
+				continue
+			}
+			target, ok := arch.layerOf(imp.target)
+			if !ok || target.Name == layer.Name || contains(layer.MayImport, target.Name) {
+				continue
+			}
+			violations = append(violations, Violation{Path: file, Line: imp.line, Rule: RuleArchitectureViolation, Message: fmt.Sprintf("layer %q may not import layer %q (%s); move the code to the right layer or import through an allowed layer", layer.Name, target.Name, imp.target)})
+		}
+		return nil
+	}
 	for _, file := range sorted {
 		if !IsSourcePath(file) {
+			if layer, ok := arch.layerOf(file); ok {
+				if err := layerImports(file, layer); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		top, _, nested := strings.Cut(file, "/")
@@ -175,20 +201,8 @@ func CheckArchitecture(root string, cfg Config, files []string) ([]Violation, er
 			violations = append(violations, Violation{Path: file, Rule: RuleArchitectureViolation, Message: "this file is in no layer of the architecture map; move the code into the layer it belongs to"})
 			continue
 		}
-		imports, err := fileImports(root, file, index, project)
-		if err != nil {
+		if err := layerImports(file, layer); err != nil {
 			return nil, err
-		}
-		for _, imp := range imports {
-			if imp.unresolved != "" {
-				violations = append(violations, Violation{Path: file, Line: imp.line, Rule: RuleArchitectureViolation, Message: fmt.Sprintf("import %q names this project but does not resolve to a project file; fix the import path so the layer check can see it", imp.unresolved)})
-				continue
-			}
-			target, ok := arch.layerOf(imp.target)
-			if !ok || target.Name == layer.Name || contains(layer.MayImport, target.Name) {
-				continue
-			}
-			violations = append(violations, Violation{Path: file, Line: imp.line, Rule: RuleArchitectureViolation, Message: fmt.Sprintf("layer %q may not import layer %q (%s); move the code to the right layer or import through an allowed layer", layer.Name, target.Name, imp.target)})
 		}
 	}
 	return violations, nil
@@ -296,6 +310,8 @@ type resolvedImport struct {
 	line       int
 	target     string
 	unresolved string
+	// unknown marks a file whose language has no import reader.
+	unknown bool
 }
 
 type projectIndex struct {
@@ -334,13 +350,16 @@ func (p projectIndex) inFolder(dir string) (string, bool) {
 }
 
 // fileImports lists the project files a source file imports, using the same
-// lexer and import forms as feature isolation. Imports that resolve to no
-// project file are left out.
-func fileImports(root, rel string, index projectIndex, project projectImports) ([]resolvedImport, error) {
-	ext := strings.ToLower(path.Ext(rel))
-	lang := languageForPath(rel)
-	if lang == langUnknown && ext != ".go" && ext != ".dart" {
+// readers as feature isolation. Imports that resolve to no project file are
+// left out unless they name this project. A language with no import reader
+// yields one unknown entry.
+func fileImports(root, rel string, c *importContext) ([]resolvedImport, error) {
+	reader, status := c.reader(rel)
+	switch status {
+	case importOutOfScope:
 		return nil, nil
+	case importUnknown:
+		return []resolvedImport{{unknown: true}}, nil
 	}
 	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -358,57 +377,49 @@ func fileImports(root, rel string, index projectIndex, project projectImports) (
 	unresolved := func(line int, spec string) {
 		imports = append(imports, resolvedImport{line: line, unresolved: spec})
 	}
-	switch ext {
-	case ".go":
-		for _, imp := range goImports(string(content)) {
-			if project.goModule == "" || (imp.spec != project.goModule && !strings.HasPrefix(imp.spec, project.goModule+"/")) {
-				continue
-			}
-			dir := strings.TrimPrefix(strings.TrimPrefix(imp.spec, project.goModule), "/")
-			if dir == "" {
-				dir = "."
-			}
-			if target, ok := index.directlyIn(dir); ok {
-				add(imp.line, target, true)
-			} else {
-				unresolved(imp.line, imp.spec)
-			}
+	if status == importRead {
+		scanner, known, _ := resolveCommentScanner(rel, string(content), c.declaredComments)
+		src := scanSource(langUnknown, string(content))
+		if known {
+			src = scanner.scan(string(content))
 		}
-		return imports, nil
-	case ".dart":
-		for _, imp := range dartImports(string(content)) {
-			var target string
-			switch {
-			case strings.HasPrefix(imp.spec, "package:"):
-				name, rest, _ := strings.Cut(strings.TrimPrefix(imp.spec, "package:"), "/")
-				if project.dartPackage == "" || name != project.dartPackage {
-					continue
+		seen := map[string]bool{}
+		for _, ref := range reader(c, rel, src, string(content)) {
+			if t, ok := c.index.resolve(ref); ok {
+				target := c.index.targetFile(t)
+				key := fmt.Sprintf("%d\x00%s", ref.line, target)
+				if !seen[key] {
+					seen[key] = true
+					add(ref.line, target, true)
 				}
-				target = path.Join("lib", rest)
-			case strings.Contains(imp.spec, ":"):
-				continue
-			default:
-				target = path.Join(path.Dir(rel), imp.spec)
-			}
-			if index.set[target] {
-				add(imp.line, target, true)
-			} else {
-				unresolved(imp.line, imp.spec)
+			} else if ref.own {
+				unresolved(ref.line, ref.spec)
 			}
 		}
 		return imports, nil
 	}
+	lang := legacyImportLanguage(strings.ToLower(path.Ext(rel)))
+	index := c.index.projectIndex
 	src := scanSource(lang, string(content))
+	native := languageForPath(rel) != langUnknown
+	if !native {
+		if scanner, known, _ := resolveCommentScanner(rel, string(content), c.declaredComments); known {
+			src = scanner.scan(string(content))
+		}
+	}
 	for i, code := range src.code {
 		line := i + 1
 		switch lang {
 		case langTypeScript:
 			for _, m := range tsImport.FindAllStringSubmatchIndex(src.lines[i], -1) {
-				if strings.TrimSpace(code[m[0]:m[0]+4]) == "" {
+				if m[0]+4 > len(code) || strings.TrimSpace(code[m[0]:m[0]+4]) == "" {
 					continue
 				}
 				spec := src.lines[i][m[2]:m[3]]
-				target, ok, own := resolveTSImport(rel, spec, index, project.aliases)
+				target, ok, own := resolveTSImport(rel, spec, index, c.project.aliases)
+				if !ok && own && !native {
+					target, ok = resolveTSLikeImport(rel, spec, index)
+				}
 				if own && !ok {
 					unresolved(line, spec)
 					continue
@@ -458,6 +469,25 @@ func resolveTSImport(rel, spec string, index projectIndex, aliases map[string]st
 		}
 	}
 	return "", false, true
+}
+
+// tsLikeExtensions are the other files a Vue, Svelte, Astro or
+// CoffeeScript import may name without its extension.
+var tsLikeExtensions = []string{".vue", ".svelte", ".astro", ".coffee", ".mts", ".cts"}
+
+func resolveTSLikeImport(rel, spec string, index projectIndex) (string, bool) {
+	if !isRelative(spec) {
+		return "", false
+	}
+	target := path.Join(path.Dir(rel), spec)
+	for _, ext := range tsLikeExtensions {
+		for _, c := range []string{target + ext, target + "/index" + ext} {
+			if index.set[c] {
+				return c, true
+			}
+		}
+	}
+	return "", false
 }
 
 func longestAlias(spec string, aliases map[string]string) string {

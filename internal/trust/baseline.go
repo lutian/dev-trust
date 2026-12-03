@@ -211,6 +211,9 @@ func ConfigWeakening(base, current Config) []Violation {
 	for _, detail := range commentSyntaxWeakening(base.Guardrails.CommentSyntax, current.Guardrails.CommentSyntax) {
 		weakened = append(weakened, weakening{detail: detail, approvable: true})
 	}
+	for _, detail := range importSyntaxWeakening(base.Guardrails.ImportSyntax, current.Guardrails.ImportSyntax) {
+		weakened = append(weakened, weakening{detail: detail, approvable: true})
+	}
 	for _, root := range base.Guardrails.FeatureRoots {
 		if !containsCleanPath(current.Guardrails.FeatureRoots, root) {
 			weakened = append(weakened, weakening{detail: fmt.Sprintf("feature root %s removed", root)})

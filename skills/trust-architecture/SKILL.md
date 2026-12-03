@@ -31,11 +31,12 @@ Load this skill when `.dev-trust/trust.yaml` has `mode: legacy`, when `dev-trust
 | `layer "A" may not import layer "B"` | Move the code to the right layer, or reach B through a layer A may import. |
 | `source file at the project root is not in root_files` | Move the code into its layer; the root holds only the files listed today. |
 | `import ... does not resolve to a project file` | Fix the import path; an import the check cannot resolve could cross any layer. |
+| `import-syntax-unknown` | The file's language has no import reader. Declare its real import form under `guardrails.import_syntax` in `.dev-trust/trust.yaml`, as the message shows, and rerun the check. Never move the file out of its layer to silence it. |
 
 ## Execution Steps
 
 1. Read the code: top-level folders, packages, which modules import which, and naming conventions (for example `*Repository`, `*ViewModel`).
-2. Write `.dev-trust/architecture.yaml` with what exists. Unknown fields are rejected; a file belongs to the first layer whose `paths` match. List every source file at the project root today in `root_files`, and every import alias the build uses (`tsconfig.json` `paths`/`baseUrl`, bundler aliases) in `aliases`. Go imports resolve through `go.mod` and Dart `package:<name>/` imports through `pubspec.yaml`, with no map entry.
+2. Write `.dev-trust/architecture.yaml` with what exists. Unknown fields are rejected; a file belongs to the first layer whose `paths` match. List every source file at the project root today in `root_files`, and every import alias the build uses (`tsconfig.json` `paths`/`baseUrl`, bundler aliases) in `aliases`. Go imports resolve through `go.mod` and Dart `package:<name>/` imports through `pubspec.yaml`, with no map entry. The check reads imports in any stack, with no map entry: Java, Groovy, Scala and Kotlin packages map to folders under any source root (`src/main/java`, the module root); C#, VB and F# namespaces to folders under the `.csproj` folder; PHP names through `composer.json` PSR-4; Rust `crate::`, `self::`, `super::` and `mod`; Swift modules to `Sources/<Module>`; Elixir modules to their snake_case file under `lib/`; relative paths (C and C++ `#include "..."`, Ruby `require_relative`, Dart, PHP `require`, and others) to the importing folder. A language with no reader blocks as `import-syntax-unknown` until `guardrails.import_syntax` declares it.
 
 ```yaml
 version: 1
