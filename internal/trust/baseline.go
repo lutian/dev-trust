@@ -65,6 +65,12 @@ func (b Baseline) Format() []byte {
 	return buf.Bytes()
 }
 
+// isBaselinableRule reports whether Check can emit the rule, so a baseline
+// written from its violations always parses back.
+func isBaselinableRule(id string) bool {
+	return isBuiltinRule(id) || id == RuleCommentSyntaxUnknown || id == RuleImportSyntaxUnknown || strings.HasPrefix(id, "custom-")
+}
+
 // ParseBaseline reads a baseline produced by Format.
 func ParseBaseline(data []byte) (Baseline, error) {
 	b := Baseline{}
@@ -84,7 +90,7 @@ func ParseBaseline(data []byte) (Baseline, error) {
 		if err != nil || count < 1 {
 			return nil, fmt.Errorf("%s:%d: count %q must be a positive integer", BaselineRelPath, lineNo, fields[2])
 		}
-		if !isBuiltinRule(fields[1]) && !strings.HasPrefix(fields[1], "custom-") {
+		if !isBaselinableRule(fields[1]) {
 			return nil, fmt.Errorf("%s:%d: unknown rule %q", BaselineRelPath, lineNo, fields[1])
 		}
 		key := BaselineKey{Path: fields[0], Rule: fields[1]}

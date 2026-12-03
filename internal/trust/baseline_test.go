@@ -196,3 +196,29 @@ func TestConfigWeakeningTreatsEquivalentFeatureRootsAsKept(t *testing.T) {
 		t.Fatalf("ConfigWeakening = %v, want none for equivalent roots", got)
 	}
 }
+
+func TestBaselineFromCheckRoundTripsEveryRuleCheckEmits(t *testing.T) {
+	root := t.TempDir()
+	files := writeFiles(t, root, map[string]string{"gen/script.xyz": "${message}\n"})
+
+	violations, err := Check(root, Guardrails{}, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := BaselineFrom(violations)
+	if want := (BaselineKey{Path: "gen/script.xyz", Rule: RuleCommentSyntaxUnknown}); b[want] != 1 {
+		t.Fatalf("BaselineFrom(Check()) = %v, want %v counted once", b, want)
+	}
+
+	parsed, err := ParseBaseline(b.Format())
+	if err != nil || !reflect.DeepEqual(parsed, b) {
+		t.Fatalf("ParseBaseline(Format()) = %v, %v; want %v", parsed, err, b)
+	}
+}
+
+func TestParseBaselineAcceptsSyntaxUnknownRules(t *testing.T) {
+	text := "a.mako\tcomment-syntax-unknown\t1\nb.xyz\timport-syntax-unknown\t1\n"
+	if _, err := ParseBaseline([]byte(text)); err != nil {
+		t.Fatalf("ParseBaseline(%q) = %v", text, err)
+	}
+}
