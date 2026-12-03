@@ -59,6 +59,7 @@ Read everything `on` prints and act on it:
 - `dev-trust status --cwd <root>` reports enabled, and shows the mode.
 - `dev-trust check --cwd <root>` runs.
   - A fresh project usually reports what is still missing, such as `feature-roots-required`, `feature-map-stale` or `feature-without-test`. That is expected. Do not fix it as part of the install.
+  - The stop hook lets you stop while the project is exactly what the first `on` left. It starts asking for these findings at the first change, which is the user's first real task.
   - List the findings for the user with the `next` command of each.
 - Do not edit `.dev-trust/trust.yaml` to make anything pass. Never add entries to `unproven-specs.yaml`, `guardrails-baseline.txt` or `secret_allow`. Those are the user's decisions.
 

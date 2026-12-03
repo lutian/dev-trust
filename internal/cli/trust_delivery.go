@@ -109,6 +109,15 @@ func trustDeliveryContinuation(cwd, sessionID string, looping bool) (string, err
 			suffix = "-delivery"
 		}
 	}
+	if reason != "" {
+		quiet, err := trustStillQuiet(root)
+		if err != nil {
+			return "", err
+		}
+		if quiet {
+			return "", persistTrustDelivery(root, verdict)
+		}
+	}
 	statePath, persist := trustStopHookStatePath(sessionID + suffix)
 	if reason != "" {
 		held, holdErr := trustStopHookHold(looping, persist, statePath, reason)

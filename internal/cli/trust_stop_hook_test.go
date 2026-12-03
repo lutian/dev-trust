@@ -488,3 +488,54 @@ func TestClaudeCodeStopHookIsSilentOnACursorPayload(t *testing.T) {
 		t.Fatalf("cursor payload: out %q, err %v; want the Cursor follow-up", out, err)
 	}
 }
+
+func TestTrustStopHookYieldsUntilTheProjectChangesAfterOn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	if out, _ := runTrustCapture("check", "--cwd", root); !strings.Contains(out, "feature-map-stale") {
+		t.Fatalf("check after on = %q, want the onboarding finding feature-map-stale", out)
+	}
+
+	for _, agent := range []string{"claude-code", "codex"} {
+		if out, err := runStopHook(t, agent, stopPayload(root, "quiet-"+agent)); err != nil || out != "" {
+			t.Fatalf("%s right after on: out = %q, err = %v; want a silent stop", agent, out, err)
+		}
+	}
+	if out, err := runStopHook(t, "cursor", cursorStopPayload(root, "quiet-cursor", "completed", "stop")); err != nil || out != "" {
+		t.Fatalf("cursor right after on: out = %q, err = %v; want a silent stop", out, err)
+	}
+
+	writeProjectFile(t, root, "web/b.ts", "const b = 1\n")
+	out, err := runStopHook(t, "claude-code", stopPayload(root, "changed"))
+	if err != nil || !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "feature-map-stale") {
+		t.Fatalf("after a change: out = %q, err = %v; want a block naming feature-map-stale", out, err)
+	}
+	if err := os.Remove(filepath.Join(root, "web/b.ts")); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := runStopHook(t, "claude-code", stopPayload(root, "reverted")); !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("after reverting the change: out = %q; want the hook to keep blocking once the project changed", out)
+	}
+}
+
+func TestTrustStopHookKeepsBlockingWhenOnRunsAgainOnAnEnabledProject(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "const a = 1\n")
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	writeProjectFile(t, root, "web/b.ts", "const b = 1\n")
+	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
+		t.Fatalf("second on: %v\n%s", err, out)
+	}
+
+	out, err := runStopHook(t, "claude-code", stopPayload(root, "rerun"))
+	if err != nil || !strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("after on ran again: out = %q, err = %v; want a block", out, err)
+	}
+}
