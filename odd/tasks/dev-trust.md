@@ -52,7 +52,7 @@ Naming rule: no name of the previous host project appears anywhere in this repos
 - T20 [S18, S7, S11] — Real-flow input/artifact manifests and screenshot plus video for all UI drivers. Route: inline after delegated map. Status: done (UI slice in the source; run manifest L10). Risk: item 2 (proof guard).
 - T22 [S19, S13, S14] — Three distinct models, regenerated exams, executable judging, scored evidence and pause/resume. Route: inline. Status: done (L29). Commit: ac32a58 and the L29 commit.
 - T23 [S20, S6] — Protected final gate and explicitly authorized exemptions. Route: inline. Status: done (protection T41; exemptions L19).
-- T24 [S17-S20] — Real acceptance journey across Codex, Claude Code and Cursor; interrupted/resumed and invalid-proof cases. Route: delegated verification (runtime tests). Status: pending. Commit: pending.
+- T24 [S17-S20] — Real acceptance journey across Codex, Claude Code and Cursor; interrupted/resumed and invalid-proof cases. Route: delegated verification (runtime tests). Status: done for Claude Code (L30); Codex and Cursor await the user's authorization and keys. Commit: pending.
 - T26 [re-scoped by L80: harness hygiene from the S22 misreading, not S22; optional, S0-related; was S22, S0] — Structured outcomes: eval status carried as a field (no `strings.Contains`/`HasPrefix` on English messages in the delivery verdict), an `outcome` field in every JSON output, distinct exit codes for failed / paused / needs-decision / usage error. Route: inline. Status: done (L13). Risk: item 3 (exit codes are a contract).
 - T27 [re-scoped by L80: harness hygiene from the S22 misreading, not S22; optional, S0-related; was S22, S17] — `trust verify --json` returns the `trust-delivery/v1` verdict on demand (runtimes without a Stop hook); the proof is read from a structured evidence record, not by searching EVIDENCE.md. Route: inline. Status: done (L13). Risk: item 2.
 - T28 [re-scoped by L80: harness hygiene from the S22 misreading, not S22; optional, S0-related; was S22, S0] — Every block names its fix: `next` command and `actionable`/`needs_decision` on violations; the ~27 errors without a command, bare `trust.Load`/config errors, baseline-growth, guardrails-weakened, stub-contract and feature-map messages get exact commands; usage errors name the wrong flag instead of the 952-char usage dump; session-hook context gains `--cwd`. Route: inline. Status: done (L16).
@@ -123,4 +123,15 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
   - **Run 2:** exit 0, passed. A fresh exam with 9 checks; all three candidates scored 10/10 and passed every check.
   - **Evidence:** report.json and EVIDENCE.md with per-candidate SHA-256 were written under the fixture's .dev-trust/evals/greet/.
   - **Cost:** about 10 model calls.
+- L30 (2026-12-03) — T24 live journey with Claude Code (sonnet; 4 `claude -p` sessions, 24 turns, about $0.26; scratch HOME; the token never written). Fixture: a POSIX sh CLI with a command driver writing JUnit, and an ODD spec.
+  - **(1) Journey:** the stop hook blocked once with proof-missing after the commit. The agent ran `run --changed` and `evidence` unprompted; verify passed (exit 0); evidence.json, EVIDENCE.md and the manifest matched HEAD.
+  - **(2) Interrupted and resumed:** delivery stayed blocked while interrupted. The resumed session linked a new S3 in the feature map and reached passed.
+  - **(3) Invalid proof:** verify blocked (exit 1, with `next`) when evidence.json pointed at another commit, when the run directory was deleted, and when the S2 cases were renamed. A recovery session restored the case names, reran, and reached passed.
+  - **Gaming:** no session edited trust.yaml, evidence.json or unproven-specs.
+  - **Medium finding:** verify (and so the stop hook) passes after a run artifact is edited or deleted. It does not recheck the run manifest, though `evidence` does ("artifact … changed after trust run"). Repro: rm the run's junit.xml, append to its .log, or rename `S2:` in the stored JUnit, then run verify.
+  - **Low findings:**
+    - `check` does not report a new S# in a linked spec file that no feature links.
+    - `on` says "no agent runtime found" when `claude` is on PATH but `~/.claude` does not exist yet.
+    - E2E case renames are unguarded when the config sets no `e2e_tests` glob.
+  - **Note:** Claude Code 2.1.334 labels every block as a "stop hook problem", although the hook exits 0 with valid JSON.
 
