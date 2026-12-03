@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -83,8 +84,14 @@ func trustOn(root, hooksDir string, stdout io.Writer) error {
 	} else {
 		_, _ = fmt.Fprintf(stdout, "dev-trust: stop hook and skills installed for %s\n", strings.Join(agents, ", "))
 	}
+	if _, err := exec.LookPath("dev-trust"); err != nil {
+		_, _ = fmt.Fprintf(stdout, "dev-trust: warning: dev-trust is not on PATH; the agent hooks run 'dev-trust ...' and will fail until it is installed: run 'go install %s@latest' and make sure its folder (go env GOBIN, or $(go env GOPATH)/bin) is on PATH\n", devTrustModule)
+	}
 	return nil
 }
+
+// devTrustModule is the command's install path.
+const devTrustModule = "github.com/lutian/dev-trust/cmd/dev-trust"
 
 func trustOff(root, hooksDir string, stdout io.Writer) error {
 	cfg, found, err := trust.Load(root)

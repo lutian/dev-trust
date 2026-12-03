@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -167,5 +168,50 @@ func TestTrustStopHookDoesNothingInAProjectThatIsOff(t *testing.T) {
 
 	if err != nil || out != "" {
 		t.Fatalf("stop hook acted in a project that is off: %v %q", err, out)
+	}
+}
+
+// pathWithGit sets PATH to a folder that holds git and, when withDevTrust,
+// an executable dev-trust.
+func pathWithGit(t *testing.T, withDevTrust bool) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not on PATH")
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	if withDevTrust {
+		if err := os.WriteFile(filepath.Join(bin, "dev-trust"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+}
+
+// L23: on keeps working without dev-trust on PATH, and warns that the agent
+// hooks fail until it is installed.
+func TestTrustOnWarnsWhenDevTrustIsNotOnPath(t *testing.T) {
+	onOffHome(t)
+	root := newTrustGitRoot(t)
+	pathWithGit(t, false)
+
+	out, err := runTrustCapture("on", "--cwd", root)
+
+	if err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	for _, part := range []string{"dev-trust: on in " + root, "warning: dev-trust is not on PATH", "the agent hooks run 'dev-trust ...' and will fail until it is installed", "go install github.com/lutian/dev-trust/cmd/dev-trust@latest"} {
+		if !strings.Contains(out, part) {
+			t.Fatalf("output = %s\nwant it to contain %q", out, part)
+		}
+	}
+
+	pathWithGit(t, true)
+	out, err = runTrustCapture("on", "--cwd", root)
+	if err != nil || strings.Contains(out, "not on PATH") {
+		t.Fatalf("with dev-trust on PATH: %v\n%s", err, out)
 	}
 }

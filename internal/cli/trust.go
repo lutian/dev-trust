@@ -59,7 +59,9 @@ COMMANDS
   on        Switch dev-trust on in a project: create .dev-trust/trust.yaml
             when missing (as init does) or set enabled: true, install the
             git hooks, and install the agent stop hook and skills for each
-            runtime this user has (Claude Code, Codex, Cursor)
+            runtime this user has (Claude Code, Codex, Cursor); warns when
+            dev-trust is not on PATH, since those hooks run it (install it
+            with go install github.com/lutian/dev-trust/cmd/dev-trust@latest)
   off       Switch it off: set enabled: false and remove the git hooks; the
             config, evidence and user-level agent hooks and skills stay, and
             do nothing in a project that is off
@@ -234,13 +236,22 @@ fastapi-router-no-db; override them under guardrails: in .dev-trust/trust.yaml
 every source file whatever its language; a project file of a language with
 no known comment syntax fails closed with comment-syntax-unknown until
 guardrails.comment_syntax declares its markers, for example
-comment_syntax: {".xyz": {line: ["//"], block: [["/*", "*/"]]}}. Docs,
-data, configuration, assets and lock files are not read. Files over 1 MiB
+comment_syntax: {".xyz": {line: ["//"], block: [["/*", "*/"]]}}. A doc
+comment (///, /** */) counts only right above a declaration outside a
+function body, //! and /*! also at the top of a file; in Go, a comment
+right above a declaration counts only when its first word is the declared
+name. Docs, data, configuration, assets and lock files are not read, nor
+examples such as .env.example or phpunit.xml.dist (read by their inner
+extension when they have one). Files over 1 MiB
 or containing NUL bytes are not checked. Relative to the base revision, check reports
 baseline-growth when the baseline adds or raises an entry and
 guardrails-weakened when the configuration disables the layer or a rule,
 removes a feature root, or removes or changes a custom rule or a comment
-syntax.
+syntax, and when the feature map drops coverage: a feature loses a driver
+link, an ignore glob is added, a feature is removed while files still match
+its paths, or paths or roots narrow so a file stops being covered. Adding
+features or drivers, moving a feature with its files and removing a feature
+whose files are gone pass.
 `
 
 const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--approved-by <login>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> [--json] | dev-trust run --cwd <project-root> --feature <name> [--changed] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] [--approved-by <login>] | dev-trust verify --cwd <project-root> [--json] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
@@ -533,6 +544,7 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 		return err
 	}
 	if base.configFound && base.config.Enabled {
+		meta = append(meta, trustFeatureMapWeakening(root, base, cfg, files, opts.trackedOnly)...)
 		e2eViolations, err := checkE2EChanges(root, base, opts.trackedOnly)
 		if err != nil {
 			return err
@@ -992,6 +1004,43 @@ func trustArchitectureWeakening(root string, base trustBase, cfg trust.Config) [
 	var violations []trust.Violation
 	for _, detail := range trust.ArchitectureWeakening(before, current) {
 		violations = append(violations, trust.Violation{Path: path.Clean(cfg.Architecture), Rule: trust.RuleGuardrailsWeakened, Message: fmt.Sprintf("%s; undo it, build the change inside the existing architecture, and rerun 'dev-trust check --cwd %s'", detail, root), Approvable: true})
+	}
+	return violations
+}
+
+// trustFeatureMapWeakening reports every edit of the feature map that drops
+// coverage relative to the base revision. A moved or removed map is reported
+// by the configuration comparison; an unreadable map on either side is left
+// to the feature map check. An approval never accepts it.
+func trustFeatureMapWeakening(root string, base trustBase, cfg trust.Config, files []string, trackedOnly bool) []trust.Violation {
+	if base.ref == "" || base.config.FeatureMap == "" || cfg.FeatureMap == "" || path.Clean(base.config.FeatureMap) != path.Clean(cfg.FeatureMap) {
+		return nil
+	}
+	rel := path.Clean(cfg.FeatureMap)
+	content, found, err := gitShowAt(root, base.ref, rel)
+	if err != nil || !found {
+		return nil
+	}
+	before, err := trust.ParseFeatureMap(content, rel)
+	if err != nil {
+		return nil
+	}
+	if trackedOnly {
+		content, found, err = gitShowAt(root, "HEAD", rel)
+	} else {
+		content, err = os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		found = err == nil
+	}
+	if err != nil || !found {
+		return nil
+	}
+	current, err := trust.ParseFeatureMap(content, rel)
+	if err != nil {
+		return nil
+	}
+	var violations []trust.Violation
+	for _, detail := range trust.FeatureMapWeakening(before, current, files) {
+		violations = append(violations, trust.Violation{Path: rel, Rule: trust.RuleGuardrailsWeakened, Message: fmt.Sprintf("feature map %s: %s; this drops coverage, so restore it with 'git checkout %s -- %s' and rerun 'dev-trust check --cwd %s'", rel, detail, base.ref, rel, root)})
 	}
 	return violations
 }

@@ -233,8 +233,9 @@ func Check(root string, g Guardrails, files []string) ([]Violation, error) {
 var allowedCommentPragmas = []string{"eslint-", "@ts-", "prettier-ignore", "noqa", "type:", "pragma:", "pylint:", "ktlint-"}
 
 func checkComments(src scannedSource, add func(int, string, string)) {
+	inBody := bodyLines(src.code)
 	for _, c := range src.comments {
-		if c.kind == commentDoc {
+		if c.kind == commentDoc && !misplacedDoc(src, inBody, c) {
 			continue
 		}
 		body := strings.TrimSpace(strings.TrimLeft(c.text, "/#*"))

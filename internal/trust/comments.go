@@ -94,6 +94,7 @@ type stringDelim struct {
 // syntax is how one language writes comments and strings.
 type syntax struct {
 	line        []string
+	startLine   []string
 	block       []blockDelim
 	strs        []stringDelim
 	docLine     []string
@@ -106,10 +107,13 @@ type syntax struct {
 	pragmas     []string
 	modeLine    bool
 	declDoc     *regexp.Regexp
+	docNamed    bool
+	rubyLits    bool
 	charEscape  bool
 	cssURL      bool
 	markup      bool
 	frontmatter bool
+	razor       bool
 }
 
 var (
@@ -140,7 +144,8 @@ var (
 		line: []string{"//"}, block: []blockDelim{cBlock},
 		strs:       []stringDelim{dq, {open: "`", close: "`", multiline: true}, charLit},
 		directives: []string{"//go:", "// +build", "//+build", "//export ", "//line ", "//nolint", "//lint:", "//extern "},
-		declDoc:    regexp.MustCompile(`^(package|func|type|var|const)\b|^import\s+"C"|^\s+[A-Z]\w*(\s+[^\s(=:]|\s*=[^=]|\s*$)`),
+		declDoc:    regexp.MustCompile(`^(package|func|type|var|const)\b|^import\s+"C"|^\s+[A-Za-z_]\w*(\s+[^\s(=:]|\s*=[^=]|\(|\s*$)`),
+		docNamed:   true,
 	}
 	jvmPragmas  = []string{"noinspection", "NOSONAR", "CHECKSTYLE", "scalastyle:", "scalafmt:", "codenarc-disable"}
 	javaSyntax  = cFamily([]stringDelim{tripleDQ, dq, charLit}, jvmPragmas...)
@@ -160,6 +165,7 @@ var (
 		s := hashFamily([]stringDelim{dq, sq, backtick}, "frozen_string_literal:", "encoding:", "coding:", "rubocop:", "typed:", "warn_indent:", "shareable_constant_value:", "-*-", ":nocov:")
 		s.block = []blockDelim{{open: "=begin", close: "=end", lineStart: true}}
 		s.notAfter = "?$"
+		s.rubyLits = true
 		s.declDoc = regexp.MustCompile(`^\s*(def|class|module|attr_reader|attr_writer|attr_accessor)\b|^\s*[A-Z]\w*\s*=[^=]`)
 		return s
 	}()
@@ -212,6 +218,14 @@ var (
 	eexSyntax     = syntax{block: []blockDelim{{open: "<%!--", close: "--%>"}, {open: "<%#", close: "%>"}, {open: "<!--", close: "-->"}}}
 	hbsSyntax     = syntax{block: []blockDelim{{open: "{{!--", close: "--}}"}, {open: "{{!", close: "}}"}, {open: "<!--", close: "-->"}}}
 	jinjaSyntax   = syntax{block: []blockDelim{{open: "{#", close: "#}"}, {open: "<!--", close: "-->"}}}
+	goTmplSyntax  = syntax{block: []blockDelim{{open: "{{/*", close: "*/"}, {open: "{{- /*", close: "*/"}, {open: "<!--", close: "-->"}}}
+	batchSyntax   = syntax{startLine: []string{"REM", "@REM", "::"}, strs: []stringDelim{{open: `"`, close: `"`}}}
+	nixSyntax     = syntax{line: []string{"#"}, block: []blockDelim{cBlock}, strs: []stringDelim{{open: "''", close: "''", multiline: true}, dqMulti}}
+	vimSyntax     = syntax{startLine: []string{`"`}, strs: []stringDelim{{open: `'`, close: `'`}, dq}}
+	vbSyntax      = syntax{line: []string{"'"}, startLine: []string{"REM"}, strs: []stringDelim{{open: `"`, close: `"`}}, docLine: []string{"'''"}}
+	solSyntax     = cFamily([]stringDelim{dq, sq}, "solhint-disable", "solhint-enable", "slither-disable", "SPDX-License-Identifier:")
+	bicepSyntax   = syntax{line: []string{"//"}, block: []blockDelim{cBlock}, strs: []stringDelim{{open: "'''", close: "'''", multiline: true}, sq}}
+	razorSyntax   = syntax{razor: true, block: []blockDelim{{open: "@*", close: "*@"}, {open: "<!--", close: "-->"}}}
 )
 
 var builtinSyntaxes = map[string]syntax{
@@ -239,6 +253,9 @@ var builtinSyntaxes = map[string]syntax{
 	".html": markupSyntax, ".htm": markupSyntax, ".xhtml": markupSyntax, ".vue": markupSyntax, ".svelte": markupSyntax, ".astro": astroSyntax,
 	".erb": erbSyntax, ".ejs": erbSyntax, ".eex": eexSyntax, ".heex": eexSyntax, ".leex": eexSyntax,
 	".hbs": hbsSyntax, ".handlebars": hbsSyntax, ".mustache": hbsSyntax,
+	".tpl": goTmplSyntax, ".tmpl": goTmplSyntax, ".gotmpl": goTmplSyntax,
+	".bat": batchSyntax, ".cmd": batchSyntax, ".nix": nixSyntax, ".vim": vimSyntax, ".vb": vbSyntax,
+	".sol": solSyntax, ".bicep": bicepSyntax, ".razor": razorSyntax, ".cshtml": razorSyntax,
 	".jinja": jinjaSyntax, ".jinja2": jinjaSyntax, ".j2": jinjaSyntax, ".twig": jinjaSyntax, ".njk": jinjaSyntax,
 }
 
@@ -265,6 +282,7 @@ func init() {
 		.md .mdx .markdown .rst .txt .adoc .asciidoc .org .tex .pdf .doc .docx .rtf .odt .rmd .ipynb .license .1 .man
 		.json .jsonc .json5 .ndjson .geojson .csv .tsv .xml .xsd .xsl .yaml .yml .toml .ini .cfg .conf .properties .env .editorconfig
 		.lock .lockb .sum .mod .work .plist .pbxproj .xcconfig .xcscheme .xcworkspacedata .xcsettings .entitlements .storyboard .xib .iml .sln .csproj .fsproj .vbproj .props .targets .resx .psd1
+		.jsonl .mdc .drawio .excalidraw .http .graphqls
 		.proto .graphql .gql .tf .tfvars .hcl .prisma .avsc .thrift .edn .arb .po .pot .mo .strings .stringsdict .xliff .xlf
 		.svg .png .jpg .jpeg .gif .webp .ico .icns .bmp .tif .tiff .avif .heic .psd .ai .sketch .fig .xcf .eps
 		.mp3 .mp4 .wav .ogg .oga .webm .mov .avi .flac .m4a .aac .mkv
@@ -292,6 +310,14 @@ func resolveCommentScanner(rel, content string, declared map[string]CommentSynta
 	if strings.HasPrefix(clean, ".dev-trust/") || strings.HasPrefix(clean, "odd/") {
 		return commentScanner{}, false, true
 	}
+	if ext := path.Ext(clean); exampleSuffixes[strings.ToLower(ext)] {
+		inner := strings.TrimSuffix(clean, ext)
+		innerBase := path.Base(inner)
+		if innerExt := path.Ext(innerBase); innerExt != "" && innerExt != innerBase {
+			return resolveCommentScanner(inner, content, declared)
+		}
+		return commentScanner{}, false, true
+	}
 	if lang := languageForPath(clean); lang != langUnknown {
 		return commentScanner{lang: lang, legacy: true}, true, false
 	}
@@ -317,6 +343,10 @@ func resolveCommentScanner(rel, content string, declared map[string]CommentSynta
 	}
 	return commentScanner{}, false, false
 }
+
+// exampleSuffixes mark a copy to fill in (.env.example, phpunit.xml.dist):
+// the file is read by its inner extension, and is out of scope without one.
+var exampleSuffixes = map[string]bool{".example": true, ".sample": true, ".template": true, ".dist": true}
 
 func declaredSyntax(d CommentSyntax) syntax {
 	s := syntax{line: append([]string{}, d.Line...), strs: []stringDelim{dq, sq}}
@@ -382,6 +412,8 @@ func scanWithSyntax(s syntax, src string) scannedSource {
 	switch {
 	case s.markup:
 		out, comments = scanMarkup(s, src)
+	case s.razor:
+		out, comments = scanRazor(s, src)
 	default:
 		out, comments = scanRegion(s, src, 1)
 	}
@@ -436,6 +468,24 @@ func scanRegion(s syntax, src string, firstLine int) ([]byte, []comment) {
 			blank(i, stop)
 			line += count(i, stop)
 			i = stop
+			continue
+		}
+		if s.rubyLits && (c == '/' || c == '%') {
+			if end, ok := rubyLiteralEnd(src, i); ok {
+				blank(i+1, end)
+				i = end
+				continue
+			}
+		}
+		if marker, ok := matchStartLine(s, src, i); ok {
+			end := strings.IndexByte(src[i:], '\n')
+			if end < 0 {
+				end = len(src) - i
+			}
+			text := src[i : i+end]
+			comments = append(comments, comment{line: line, kind: commentLine, text: text, body: lineBody(text, marker), endLine: line})
+			blank(i, i+end)
+			i += end
 			continue
 		}
 		if str, ok := matchString(s, src, i); ok {
@@ -577,6 +627,30 @@ func matchLine(s syntax, src string, i int) (string, bool) {
 	return "", false
 }
 
+// matchStartLine matches a marker that opens a comment only as the first
+// word of a line (REM, ::, a Vim "), in any letter case.
+func matchStartLine(s syntax, src string, i int) (string, bool) {
+	if len(s.startLine) == 0 {
+		return "", false
+	}
+	for k := i - 1; k >= 0 && src[k] != '\n'; k-- {
+		if src[k] != ' ' && src[k] != '\t' {
+			return "", false
+		}
+	}
+	for _, marker := range s.startLine {
+		if !hasPrefixFold(src[i:], marker) {
+			continue
+		}
+		after := i + len(marker)
+		if isWordByte(marker[len(marker)-1]) && after < len(src) && isWordByte(src[after]) {
+			continue
+		}
+		return src[i:after], true
+	}
+	return "", false
+}
+
 func lineBody(text, marker string) string {
 	body := strings.TrimPrefix(text, marker)
 	for strings.HasPrefix(body, marker) {
@@ -698,12 +772,18 @@ func markDeclarationDocs(s syntax, lines, code []string, comments []comment) {
 		return
 	}
 	commentOnly := map[int]bool{}
+	startsAt := map[int]comment{}
 	for _, c := range comments {
+		startsAt[c.line] = c
 		for l := c.line; l <= c.endLine; l++ {
 			if l-1 < len(code) && strings.TrimSpace(code[l-1]) == "" {
 				commentOnly[l] = true
 			}
 		}
+	}
+	var inBody []bool
+	if s.docNamed {
+		inBody = bodyLines(code)
 	}
 	for k := range comments {
 		c := &comments[k]
@@ -714,18 +794,68 @@ func markDeclarationDocs(s syntax, lines, code []string, comments []comment) {
 		for commentOnly[next] {
 			next++
 		}
-		if next-1 < len(lines) && s.declDoc.MatchString(lines[next-1]) {
-			c.kind = commentDoc
+		if next-1 >= len(lines) || !s.declDoc.MatchString(lines[next-1]) {
+			continue
 		}
+		if s.docNamed {
+			first := c.line
+			for commentOnly[first-1] {
+				first--
+			}
+			if (first < len(inBody) && inBody[first]) || !namesDeclaration(startsAt[first], lines, next) {
+				continue
+			}
+		}
+		c.kind = commentDoc
 	}
+}
+
+var (
+	goDeclName  = regexp.MustCompile(`^(?:func\s+(?:\([^)]*\)\s*)?|type\s+|var\s+|const\s+)([A-Za-z_]\w*)|^\s+([A-Za-z_]\w*)`)
+	goGroupOpen = regexp.MustCompile(`^(type|var|const)\s*\($`)
+	goGroupItem = regexp.MustCompile(`^\s+([A-Za-z_]\w*)`)
+)
+
+// namesDeclaration reports whether the doc block starting with c follows the
+// Go doc convention for the declaration at line decl: its first word (after
+// an optional article) is the declared name, "Package" for a package clause.
+// The cgo preamble above import "C" is kept whatever it says.
+func namesDeclaration(c comment, lines []string, decl int) bool {
+	line := strings.TrimRight(lines[decl-1], " \t\r")
+	if strings.HasPrefix(line, "import") {
+		return true
+	}
+	words := strings.Fields(c.body)
+	if len(words) == 0 {
+		return false
+	}
+	if strings.HasPrefix(line, "package") {
+		return words[0] == "Package"
+	}
+	var names []string
+	if goGroupOpen.MatchString(line) {
+		for l := decl; l < len(lines) && strings.TrimSpace(lines[l]) != ")"; l++ {
+			if m := goGroupItem.FindStringSubmatch(lines[l]); m != nil {
+				names = append(names, m[1])
+			}
+		}
+	} else if m := goDeclName.FindStringSubmatch(line); m != nil {
+		names = append(names, m[1]+m[2])
+	}
+	first := strings.TrimRight(words[0], ",.:")
+	if (first == "A" || first == "An" || first == "The") && len(words) > 1 && contains(names, strings.TrimRight(words[1], ",.:")) {
+		return true
+	}
+	return contains(names, first)
 }
 
 // checkSyntaxComments is checkComments for languages read by a syntax table:
 // doc comments, tool directives, a first-line shebang or Emacs mode line,
 // and the shared pragmas stay allowed.
 func checkSyntaxComments(s syntax, src scannedSource, add func(int, string, string)) {
+	inBody := bodyLines(src.code)
 	for _, c := range src.comments {
-		if c.kind == commentDoc {
+		if c.kind == commentDoc && !misplacedDoc(src, inBody, c) {
 			continue
 		}
 		if c.line == 1 && (strings.HasPrefix(c.text, "#!") || (s.modeLine && strings.Contains(c.text, "-*-"))) {

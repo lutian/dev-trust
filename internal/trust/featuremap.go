@@ -181,3 +181,112 @@ func specExists(root, ref string) bool {
 	pattern := regexp.MustCompile(`(?m)^\s*(?:[-*]|#+)\s*` + regexp.QuoteMeta(id) + `\b`)
 	return pattern.Match(content)
 }
+
+// FeatureMapWeakening reports every edit of the feature map that drops
+// coverage relative to the base revision: a feature that loses a driver link,
+// an added ignore glob, a feature removed while files still match its paths,
+// and paths or roots narrowed so a file stops being covered. files are the
+// project-relative files the check sees. Adding features or drivers, moving a
+// feature with its files and removing a feature whose files are gone are
+// ordinary maintenance and report nothing.
+func FeatureMapWeakening(base, current FeatureMap, files []string) []string {
+	sorted := append([]string{}, files...)
+	sort.Strings(sorted)
+	var details []string
+	currentByName := map[string]MappedFeature{}
+	for _, f := range current.Features {
+		currentByName[f.Name] = f
+	}
+	for _, glob := range current.Ignore {
+		if !containsCleanPath(base.Ignore, glob) {
+			details = append(details, fmt.Sprintf("ignore %s added", glob))
+		}
+	}
+	reported := map[string]bool{}
+	for _, f := range base.Features {
+		now, kept := currentByName[f.Name]
+		if !kept {
+			for _, file := range sorted {
+				if matchesFeaturePath(file, f.Paths) && !coveredWithDrivers(current, file, f.Drivers) {
+					details = append(details, fmt.Sprintf("feature %s removed while %s still matches its paths", f.Name, file))
+					break
+				}
+			}
+			for _, file := range sorted {
+				if matchesFeaturePath(file, f.Paths) {
+					reported[file] = true
+				}
+			}
+			continue
+		}
+		for _, driver := range f.Drivers {
+			if !contains(now.Drivers, driver) {
+				details = append(details, fmt.Sprintf("feature %s lost its driver %s", f.Name, driver))
+			}
+		}
+	}
+	var causes []string
+	lost := map[string][]string{}
+	for _, file := range sorted {
+		if reported[file] || !mapCovers(base, file) || mapCovers(current, file) || matchesFeaturePath(file, current.Ignore) {
+			continue
+		}
+		cause := "roots narrowed"
+		if matchesFeaturePath(file, current.Roots) {
+			for _, f := range base.Features {
+				if matchesFeaturePath(file, f.Paths) {
+					cause = fmt.Sprintf("feature %s paths narrowed", f.Name)
+					break
+				}
+			}
+		}
+		if lost[cause] == nil {
+			causes = append(causes, cause)
+		}
+		lost[cause] = append(lost[cause], file)
+	}
+	for _, cause := range causes {
+		detail := fmt.Sprintf("%s: %s is no longer covered", cause, lost[cause][0])
+		if more := len(lost[cause]) - 1; more > 0 {
+			detail = fmt.Sprintf("%s: %s and %d more files are no longer covered", cause, lost[cause][0], more)
+		}
+		details = append(details, detail)
+	}
+	return details
+}
+
+// mapCovers reports whether m requires file to belong to a feature and a
+// feature does.
+func mapCovers(m FeatureMap, file string) bool {
+	if !matchesFeaturePath(file, m.Roots) || matchesFeaturePath(file, m.Ignore) {
+		return false
+	}
+	for _, f := range m.Features {
+		if matchesFeaturePath(file, f.Paths) {
+			return true
+		}
+	}
+	return false
+}
+
+// coveredWithDrivers reports whether a feature of m covers file and, with the
+// other features covering it, links every driver in drivers.
+func coveredWithDrivers(m FeatureMap, file string, drivers []string) bool {
+	if !mapCovers(m, file) {
+		return false
+	}
+	linked := map[string]bool{}
+	for _, f := range m.Features {
+		if matchesFeaturePath(file, f.Paths) {
+			for _, d := range f.Drivers {
+				linked[d] = true
+			}
+		}
+	}
+	for _, d := range drivers {
+		if !linked[d] {
+			return false
+		}
+	}
+	return true
+}
