@@ -267,3 +267,64 @@ func TestLegacyModeTurnsCommentSyntaxUnknownOffWithNoCodeComments(t *testing.T) 
 		t.Fatalf("legacy with no-code-comments enabled = %v, want %v", ruleHits(got), want)
 	}
 }
+
+func TestCheckSkipsConfigDataAndDockerfileVariantsFoundInRealProjects(t *testing.T) {
+	root := t.TempDir()
+	files := writeFiles(t, root, map[string]string{
+		".env.production":                         "A=1 # note\n",
+		".env.develop-painel":                     "A=1\n",
+		".docker/Dockerfile.develop":              "# build\nFROM node\n",
+		"src/main/docker/Dockerfile.native-micro": "# build\nFROM ubi\n",
+		".docker/postgres.Dockerfile":             "# db\nFROM postgres\n",
+		"Containerfile.prod":                      "# build\nFROM node\n",
+		"docs/a.workflow.ts.snapshot":             "x // note\n",
+		"docs/routing.mmd":                        "%% note\ngraph TD\n",
+		"spec-kit.code-workspace":                 "{}\n",
+		".docker/Docker.dcproj":                   "<Project/>\n",
+		"nginx.config":                            "# note\n",
+		"android/app/proguard-rules.pro":          "# keep\n",
+	})
+
+	got, err := Check(root, Guardrails{}, files)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("violations = %v, want none", ruleHits(got))
+	}
+}
+
+func TestCheckReadsDraftsByInnerExtension(t *testing.T) {
+	root := t.TempDir()
+	files := writeFiles(t, root, map[string]string{"docs/a.workflow.ts.draft": "const a = 1 // why\n"})
+
+	got, err := Check(root, Guardrails{}, files)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"docs/a.workflow.ts.draft:001 no-code-comments"}; !reflect.DeepEqual(ruleHits(got), want) {
+		t.Fatalf("violations = %v, want %v", ruleHits(got), want)
+	}
+}
+
+func TestCheckNoCodeCommentsCoversEdgeAndMakoTemplates(t *testing.T) {
+	root := t.TempDir()
+	files := writeFiles(t, root, map[string]string{
+		"views/a.edge":       "<p>{{ name }}</p>\n{{-- why --}}\n<!-- note -->\n",
+		"views/clean.edge":   "<p>{{ name }}</p>\n",
+		"alembic/a.mako":     "${message}\n## why\n<%doc>\nnote\n</%doc>\n",
+		"alembic/clean.mako": "revision = ${repr(up_revision)}\n",
+	})
+
+	got, err := Check(root, Guardrails{}, files)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"alembic/a.mako:002 no-code-comments", "alembic/a.mako:003 no-code-comments", "views/a.edge:002 no-code-comments", "views/a.edge:003 no-code-comments"}
+	if !reflect.DeepEqual(ruleHits(got), want) {
+		t.Fatalf("violations = %v, want %v", ruleHits(got), want)
+	}
+}

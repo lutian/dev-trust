@@ -112,7 +112,7 @@ func init() {
 	for _, ext := range strings.Fields(`
 		.sql .bat .cmd .awk .vim .mk .mak .cmake .gradle .sbt
 		.html .htm .xhtml .erb .ejs .eex .heex .leex .hbs .handlebars .mustache
-		.tpl .tmpl .gotmpl .jinja .jinja2 .j2 .twig .njk
+		.tpl .tmpl .gotmpl .jinja .jinja2 .j2 .twig .njk .edge .mako
 		.xaml .feature .ftl .liquid .pug .vbs
 	`) {
 		noImportExtensions[ext] = true
@@ -139,7 +139,7 @@ func importReaderFor(rel string, declared map[string]ImportSyntax) (importReader
 	base := path.Base(clean)
 	ext := strings.ToLower(path.Ext(base))
 	switch {
-	case ext == "" || ext == base || exampleSuffixes[ext]:
+	case ext == "" || ext == base || exampleSuffixes[ext] || isConfigVariant(base):
 		return nil, importOutOfScope
 	case legacyImportLanguage(ext) != langUnknown:
 		return nil, importLegacy

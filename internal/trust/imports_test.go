@@ -375,3 +375,23 @@ func TestCheckFeatureIsolationInMoreStacks(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckFeatureIsolationSkipsConfigVariantsAndTemplates(t *testing.T) {
+	root := t.TempDir()
+	files := writeFiles(t, root, map[string]string{
+		"src/features/cart/Dockerfile.develop": "FROM node\n",
+		"src/features/cart/.env.production":    "A=1\n",
+		"src/features/cart/mail.edge":          "<p>{{ a }}</p>\n",
+		"src/features/cart/script.py.mako":     "${message}\n",
+	})
+	g := Guardrails{Disable: []string{RuleNoCodeComments}, FeatureRoots: []string{"src/features"}}
+
+	got, err := Check(root, g, files)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("violations = %v, want none", ruleHits(got))
+	}
+}

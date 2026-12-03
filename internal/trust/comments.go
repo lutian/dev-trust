@@ -229,6 +229,8 @@ var (
 	gherkinSyntax = syntax{startLine: []string{"#"}, pragmas: []string{"language:"}}
 	pugSyntax     = syntax{startLine: []string{"//"}}
 	ftlSyntax     = syntax{block: []blockDelim{{open: "<#--", close: "-->"}, {open: "[#--", close: "--]"}, {open: "<!--", close: "-->"}}}
+	edgeSyntax    = syntax{block: []blockDelim{{open: "{{--", close: "--}}"}, {open: "<!--", close: "-->"}}}
+	makoSyntax    = syntax{startLine: []string{"##"}, block: []blockDelim{{open: "<%doc>", close: "</%doc>"}, {open: "<!--", close: "-->"}}}
 	liquidSyntax  = syntax{block: []blockDelim{{open: "{% comment %}", close: "{% endcomment %}"}, {open: "{%- comment -%}", close: "{%- endcomment -%}"}, {open: "{% #", close: "%}"}, {open: "<!--", close: "-->"}}}
 )
 
@@ -262,11 +264,12 @@ var builtinSyntaxes = map[string]syntax{
 	".xaml": markupSyntax, ".feature": gherkinSyntax, ".pug": pugSyntax, ".ftl": ftlSyntax, ".liquid": liquidSyntax, ".vbs": vbSyntax,
 	".sol": solSyntax, ".bicep": bicepSyntax, ".razor": razorSyntax, ".cshtml": razorSyntax,
 	".jinja": jinjaSyntax, ".jinja2": jinjaSyntax, ".j2": jinjaSyntax, ".twig": jinjaSyntax, ".njk": jinjaSyntax,
+	".edge": edgeSyntax, ".mako": makoSyntax,
 }
 
 // declarableBuiltinSyntaxes got a built-in syntax after projects could be
 // told to declare one: a declaration stays valid and wins.
-var declarableBuiltinSyntaxes = map[string]bool{".xaml": true, ".feature": true, ".pug": true, ".ftl": true, ".liquid": true, ".vbs": true}
+var declarableBuiltinSyntaxes = map[string]bool{".xaml": true, ".feature": true, ".pug": true, ".ftl": true, ".liquid": true, ".vbs": true, ".edge": true, ".mako": true}
 
 // legacyLexed are extensions the original lexers read as one of their
 // languages for comments only.
@@ -291,14 +294,14 @@ func init() {
 		.md .mdx .markdown .rst .txt .adoc .asciidoc .org .tex .pdf .doc .docx .rtf .odt .rmd .ipynb .license .1 .man
 		.json .jsonc .json5 .ndjson .geojson .csv .tsv .xml .xsd .xsl .yaml .yml .toml .ini .cfg .conf .properties .env .editorconfig
 		.lock .lockb .sum .mod .work .plist .pbxproj .xcconfig .xcscheme .xcworkspacedata .xcsettings .entitlements .storyboard .xib .iml .sln .csproj .fsproj .vbproj .props .targets .resx .psd1
-		.jsonl .mdc .drawio .excalidraw .http .graphqls
+		.jsonl .mdc .drawio .excalidraw .http .graphqls .mmd .mermaid .code-workspace .dcproj .config .pro
 		.proto .pb .graphql .gql .tf .tfvars .hcl .prisma .avsc .thrift .edn .arb .po .pot .mo .strings .stringsdict .xliff .xlf
 		.svg .png .jpg .jpeg .gif .webp .ico .icns .bmp .tif .tiff .avif .heic .psd .ai .sketch .fig .xcf .eps
 		.mp3 .mp4 .wav .ogg .oga .webm .mov .avi .flac .m4a .aac .mkv
 		.ttf .otf .woff .woff2 .eot
 		.zip .tar .gz .tgz .bz2 .xz .zst .7z .rar .jar .war .aar .apk .aab .ipa .exe .dll .so .dylib .a .o .obj .class .pyc .pyo .wasm .bin .dat .db .sqlite .sqlite3
 		.keystore .jks .p12 .pfx .pem .crt .cer .key .der .pub .asc .gpg .sig
-		.snap .golden .patch .diff .log .map .har .webmanifest .gitkeep .keep .bak .tmp .swp
+		.snap .snapshot .golden .patch .diff .log .map .har .webmanifest .gitkeep .keep .bak .tmp .swp
 	`) {
 		nonSourceExtensions[ext] = true
 	}
@@ -331,6 +334,9 @@ func resolveCommentScanner(rel, content string, declared map[string]CommentSynta
 		return commentScanner{lang: lang, legacy: true}, true, false
 	}
 	base := path.Base(clean)
+	if isConfigVariant(base) {
+		return commentScanner{}, false, true
+	}
 	ext := strings.ToLower(path.Ext(base))
 	if lang, ok := legacyLexed[ext]; ok {
 		return commentScanner{lang: lang, legacy: true}, true, false
@@ -356,9 +362,21 @@ func resolveCommentScanner(rel, content string, declared map[string]CommentSynta
 	return commentScanner{}, false, false
 }
 
+// isConfigVariant reports per-environment copies of files out of scope by
+// name: .env.production, Dockerfile.develop, postgres.Dockerfile.
+func isConfigVariant(base string) bool {
+	lower := strings.ToLower(base)
+	for _, name := range []string{".env", "dockerfile", "containerfile"} {
+		if strings.HasPrefix(lower, name+".") || strings.HasSuffix(lower, "."+name) {
+			return true
+		}
+	}
+	return false
+}
+
 // exampleSuffixes mark a copy to fill in (.env.example, phpunit.xml.dist):
 // the file is read by its inner extension, and is out of scope without one.
-var exampleSuffixes = map[string]bool{".example": true, ".sample": true, ".template": true, ".dist": true}
+var exampleSuffixes = map[string]bool{".example": true, ".sample": true, ".template": true, ".dist": true, ".draft": true}
 
 func declaredSyntax(d CommentSyntax) syntax {
 	s := syntax{line: append([]string{}, d.Line...), strs: []stringDelim{dq, sq}}
