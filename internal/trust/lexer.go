@@ -26,6 +26,10 @@ type comment struct {
 	line int
 	kind commentKind
 	text string
+	// body is the text without its markers and endLine its last line; only
+	// the syntax-table scanner sets them.
+	body    string
+	endLine int
 }
 
 type scannedSource struct {

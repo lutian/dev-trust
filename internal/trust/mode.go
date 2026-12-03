@@ -55,6 +55,9 @@ func (c Config) ModeDisabledRules() []string {
 			rules = append(rules, rule)
 		}
 	}
+	if contains(rules, RuleNoCodeComments) {
+		rules = append(rules, RuleCommentSyntaxUnknown)
+	}
 	return rules
 }
 

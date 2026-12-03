@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/lutian/dev-trust/internal/trust"
@@ -71,11 +72,17 @@ COMMANDS
             guardrails, a stale feature map, or an existing E2E test edited or
             deleted without a new entry in .dev-trust/test-changes.yaml,
             relative to the base revision, or a recorded stub response its
-            OpenAPI contract does not allow. With --approved-by, weakened
-            guardrails (a disabled rule, a changed architecture, a new
-            unproven-specs entry) and baseline growth are reported once as
-            accepted with that reviewer's login instead of failing; every
-            other violation still fails
+            OpenAPI contract does not allow. With --approved-by, only these
+            are reported once as accepted with that reviewer's login instead
+            of failing: a disabled or no longer enabled rule, a removed or
+            changed custom rule or comment syntax, a loosened new-project
+            profile, a loosened architecture, baseline growth and a new
+            unproven-specs entry. An approval never accepts a secret_allow
+            addition (secrets stay checked against the base's globs), a
+            driver, environment, dependency, feature map, feature root, mode,
+            e2e_tests or skill_evals change, enabled: false or a removed
+            configuration: those fail saying so, fixed by restoring the
+            setting from the base; every other violation still fails
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell
@@ -109,7 +116,8 @@ COMMANDS
             PR code runs; read-only token, no stored credentials, forks fail.
             PR code shares the runner afterwards, so review what it changes.
             Before the guardrails it asks GitHub for the pull request's
-            reviews (pull-requests: read) and passes a non-author whose latest
+            reviews (pull-requests: read) and passes a non-author, non-bot
+            owner, member or collaborator of the repository whose latest
             review approves the head commit as --approved-by to check and
             gate. dev-trust never exempts by itself: the other path is the
             ruleset's bypass list, whose merges GitHub records
@@ -201,9 +209,11 @@ OPTIONS
   --feature <name>      Feature environment name (lowercase letters, digits, dashes)
   --approved-by <login> check and gate: the GitHub login of a reviewer, not
                         the author, whose approved review accepts this change's
-                        guardrail weakenings (the CI workflow passes it);
-                        secrets, failing drivers, specs without proof or entry
-                        and bugs without a lesson are never exempt
+                        loosened code rules, architecture, baseline growth and
+                        new unproven-specs entries (the CI workflow passes it);
+                        secrets, secret_allow, driver or proof settings, the
+                        layer switched off, failing drivers, specs without
+                        proof or entry and bugs without a lesson never are
   --tighten             Required by baseline: the baseline may only shrink
   --remote <name>       Remote whose tracking refs base a new branch (default origin)
   --help, -h            Show this help
@@ -220,11 +230,17 @@ init never replaces an existing configuration. check skips a disabled project
 unless the base revision had it enabled. Guardrails: no-code-comments,
 feature-isolation, react-no-use-effect, compose-no-side-effects,
 fastapi-router-no-db; override them under guardrails: in .dev-trust/trust.yaml
-(disable, feature_roots, custom). Files over 1 MiB or containing NUL bytes
-are not checked. Relative to the base revision, check reports
+(disable, feature_roots, custom, comment_syntax). no-code-comments reads
+every source file whatever its language; a project file of a language with
+no known comment syntax fails closed with comment-syntax-unknown until
+guardrails.comment_syntax declares its markers, for example
+comment_syntax: {".xyz": {line: ["//"], block: [["/*", "*/"]]}}. Docs,
+data, configuration, assets and lock files are not read. Files over 1 MiB
+or containing NUL bytes are not checked. Relative to the base revision, check reports
 baseline-growth when the baseline adds or raises an entry and
 guardrails-weakened when the configuration disables the layer or a rule,
-removes a feature root, or removes or changes a custom rule.
+removes a feature root, or removes or changes a custom rule or a comment
+syntax.
 `
 
 const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--approved-by <login>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> [--json] | dev-trust run --cwd <project-root> --feature <name> [--changed] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] [--approved-by <login>] | dev-trust verify --cwd <project-root> [--json] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
@@ -250,10 +266,9 @@ type trustOptions struct {
 // match.
 var trustLoginPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9]|-[A-Za-z0-9]){0,38}$`)
 
-// trustApprovableRules are the violations an approved review accepts: the
-// change weakens the guardrails (configuration, architecture, a new
-// unproven-specs entry) or grows the baseline. Everything else stays failing.
-var trustApprovableRules = map[string]bool{trust.RuleGuardrailsWeakened: true, trust.RuleBaselineGrowth: true}
+// trustApprovalRefused explains, on a weakening an approval cannot accept,
+// why it still fails; annotateTrustViolations then appends the fix.
+const trustApprovalRefused = "an approval cannot accept this weakening because it hides secrets or drops proof (an approval accepts only a disabled or loosened code rule, a removed custom rule, a loosened architecture, baseline growth and a new unproven-specs entry)"
 
 func parseTrustOptions(command string, rest []string) (trustOptions, bool) {
 	var opts trustOptions
@@ -548,7 +563,13 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 		return err
 	}
 	meta = append(meta, architectureViolations...)
-	secretViolations, err := trust.CheckSecrets(root, cfg, files)
+	secretCfg := cfg
+	if base.configFound && base.config.Enabled {
+		// An approval never accepts a secret_allow addition, so only the
+		// globs the base already had hide anything.
+		secretCfg.Guardrails.SecretAllow = trustKeptSecretAllow(base.config.Guardrails.SecretAllow, cfg.Guardrails.SecretAllow)
+	}
+	secretViolations, err := trust.CheckSecrets(root, secretCfg, files)
 	if err != nil {
 		return err
 	}
@@ -565,10 +586,13 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 func reportTrustCheck(root, baseRef string, opts trustOptions, stdout io.Writer, violations []trust.Violation, result trust.BaselineResult) error {
 	var blocking, accepted []trust.Violation
 	for _, v := range violations {
-		if opts.approvedBy != "" && trustApprovableRules[v.Rule] {
+		if opts.approvedBy != "" && v.Approvable {
 			v.Outcome, v.ApprovedBy = trust.OutcomeAccepted, opts.approvedBy
 			accepted = append(accepted, v)
 			continue
+		}
+		if opts.approvedBy != "" && v.Rule == trust.RuleGuardrailsWeakened {
+			v.Message += "; " + trustApprovalRefused
 		}
 		blocking = append(blocking, v)
 	}
@@ -967,7 +991,7 @@ func trustArchitectureWeakening(root string, base trustBase, cfg trust.Config) [
 	}
 	var violations []trust.Violation
 	for _, detail := range trust.ArchitectureWeakening(before, current) {
-		violations = append(violations, trust.Violation{Path: path.Clean(cfg.Architecture), Rule: trust.RuleGuardrailsWeakened, Message: fmt.Sprintf("%s; undo it, build the change inside the existing architecture, and rerun 'dev-trust check --cwd %s'", detail, root)})
+		violations = append(violations, trust.Violation{Path: path.Clean(cfg.Architecture), Rule: trust.RuleGuardrailsWeakened, Message: fmt.Sprintf("%s; undo it, build the change inside the existing architecture, and rerun 'dev-trust check --cwd %s'", detail, root), Approvable: true})
 	}
 	return violations
 }
@@ -1004,7 +1028,19 @@ func trustUnprovenSpecsWeakening(root string, base trustBase, trackedOnly bool) 
 		if _, after, ok := strings.Cut(ref, "#"); ok {
 			id = after
 		}
-		violations = append(violations, trust.Violation{Path: trust.UnprovenSpecsRelPath, Rule: trust.RuleGuardrailsWeakened, Message: fmt.Sprintf("%s was added to %s; prove the spec with a driver test case named '%s: ...' that asserts what it states instead, remove the entry, and rerun 'dev-trust check --cwd %s'", ref, trust.UnprovenSpecsRelPath, id, root)})
+		violations = append(violations, trust.Violation{Path: trust.UnprovenSpecsRelPath, Rule: trust.RuleGuardrailsWeakened, Message: fmt.Sprintf("%s was added to %s; prove the spec with a driver test case named '%s: ...' that asserts what it states instead, remove the entry, and rerun 'dev-trust check --cwd %s'", ref, trust.UnprovenSpecsRelPath, id, root), Approvable: true})
 	}
 	return violations
+}
+
+// trustKeptSecretAllow returns the secret_allow globs of current that base
+// already had.
+func trustKeptSecretAllow(base, current []string) []string {
+	var kept []string
+	for _, glob := range current {
+		if slices.Contains(base, glob) {
+			kept = append(kept, glob)
+		}
+	}
+	return kept
 }

@@ -21,7 +21,7 @@ The project `mode` in `.dev-trust/trust.yaml` decides how you build. `new`: foll
 
 Never put a secret in the code or commit a credential file: read secrets from the environment or a secret manager. A `secret` or `credential-file` block means remove it and tell the user to rotate it.
 
-Never make a block go away by weakening the guard: do not disable a rule, raise the baseline, delete or loosen an E2E test, or remove a driver, a dependency, a feature root, or a `skill_evals` entry. `trust check` reports each of those as `guardrails-weakened` or `baseline-growth`, and that block is fixed by undoing the change. Only a person accepts one: in CI, an approving review by someone other than the pull request's author makes the workflow pass `--approved-by <login>`, and the check reports it as `accepted`. Never pass `--approved-by` yourself.
+Never make a block go away by weakening the guard: do not disable a rule, raise the baseline, delete or loosen an E2E test, or remove a driver, a dependency, a feature root, or a `skill_evals` entry. `trust check` reports each of those as `guardrails-weakened` or `baseline-growth`, and that block is fixed by undoing the change. Only a person accepts one: in CI, an approving review by an owner, member or collaborator other than the pull request's author makes the workflow pass `--approved-by <login>`, and the check reports it as `accepted`. An approval accepts only a disabled or loosened code rule, a removed or changed custom rule, a loosened architecture, baseline growth and a new `unproven-specs.yaml` entry. It never accepts a `secret_allow` addition, a driver, environment, dependency, feature map, feature root, mode, `e2e_tests` or `skill_evals` change, `enabled: false` or a removed configuration: restore those from the base. Never pass `--approved-by` yourself.
 
 ## The Loop
 
@@ -31,7 +31,8 @@ Never make a block go away by weakening the guard: do not disable a rule, raise 
 
    | Rule | What you do |
    |------|-------------|
-   | a guardrail (`no-code-comments`, `feature-isolation`, `custom-*`, ...) | fix the code that breaks it |
+   | a guardrail (`no-code-comments`, `feature-isolation`, `custom-*`, ...) | fix the code that breaks it; `no-code-comments` holds in every language: name the code instead of commenting it |
+   | `comment-syntax-unknown` | declare the file's real comment markers under `guardrails.comment_syntax` in `.dev-trust/trust.yaml`, as the message shows, then rerun the check |
    | `baseline-growth`, `guardrails-weakened` | undo the change that grew the baseline or weakened the guard |
    | `feature-map-stale` | update the feature map with `trust-feature-map` |
    | `e2e-test-changed` | if the edit is required by a spec, add the entry to `.dev-trust/test-changes.yaml` naming that spec; otherwise restore the test |

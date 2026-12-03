@@ -48,6 +48,10 @@ type Guardrails struct {
 	Custom      []CustomRule `yaml:"custom,omitempty"`
 	// MaxFileLines caps source file length in new mode; 0 means the default.
 	MaxFileLines int `yaml:"max_file_lines,omitempty"`
+	// CommentSyntax declares the comment markers of languages dev-trust
+	// does not know, by file extension; removing or changing one is
+	// guardrails-weakened.
+	CommentSyntax map[string]CommentSyntax `yaml:"comment_syntax,omitempty"`
 }
 
 // CustomRule blocks code lines (comments and string contents excluded)
@@ -72,6 +76,11 @@ type Violation struct {
 	// ApprovedBy is the login of the reviewer whose approved review accepted
 	// the violation.
 	ApprovedBy string `json:"approved_by,omitempty"`
+	// Approvable is true when an approved review may accept the violation
+	// (check --approved-by): a loosened code rule, baseline growth or a new
+	// unproven-specs entry. A weakening that hides secrets or drops proof is
+	// never approvable.
+	Approvable bool `json:"-"`
 	// Actionable is true when an agent can fix the violation itself.
 	Actionable bool `json:"actionable"`
 	// Next is the exact command that fixes or rechecks the violation.
@@ -94,6 +103,9 @@ func (g Guardrails) Validate() error {
 		if !isBuiltinRule(id) {
 			return fmt.Errorf("guardrails.enable: unknown rule %q (known: %s)", id, strings.Join(BuiltinRules, ", "))
 		}
+	}
+	if err := validateCommentSyntax(g.CommentSyntax); err != nil {
+		return err
 	}
 	if g.MaxFileLines < 0 {
 		return fmt.Errorf("guardrails.max_file_lines: %d must be 0 (default %d) or positive", g.MaxFileLines, DefaultMaxFileLines)
@@ -167,14 +179,28 @@ func Check(root string, g Guardrails, files []string) ([]Violation, error) {
 			continue
 		}
 		lang := languageForPath(rel)
-		src := scanSource(lang, string(content))
 		add := func(line int, rule, message string) {
 			if !disabled[rule] {
 				violations = append(violations, Violation{Path: rel, Line: line, Rule: rule, Message: message})
 			}
 		}
+		scanner, known, outOfScope := resolveCommentScanner(rel, string(content), g.CommentSyntax)
+		var src scannedSource
+		switch {
+		case known:
+			src = scanner.scan(string(content))
+			if scanner.legacy {
+				checkComments(src, add)
+			} else {
+				checkSyntaxComments(scanner.syntax, src, add)
+			}
+		default:
+			src = scanSource(lang, string(content))
+			if !outOfScope && !disabled[RuleNoCodeComments] {
+				violations = append(violations, Violation{Path: rel, Rule: RuleCommentSyntaxUnknown, Message: commentSyntaxUnknownMessage(root, rel)})
+			}
+		}
 		if lang != langUnknown {
-			checkComments(src, add)
 			checkFeatureIsolation(rel, lang, src, g.FeatureRoots, add)
 		}
 		switch lang {

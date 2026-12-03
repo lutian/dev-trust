@@ -217,17 +217,23 @@ func TestTrustCIApprovalScriptPicksOnlyAValidApprovalOfTheHead(t *testing.T) {
 		fail    bool
 		want    string
 	}{
-		"approval of the head":         {"bob\tAPPROVED\t" + head + "\n", false, "bob"},
-		"author's own approval":        {"alice\tAPPROVED\t" + head + "\n", false, ""},
-		"approval of an older commit":  {"bob\tAPPROVED\t" + old + "\n", false, ""},
-		"changes requested afterwards": {"bob\tAPPROVED\t" + head + "\nbob\tCHANGES_REQUESTED\t" + head + "\n", false, ""},
-		"dismissed afterwards":         {"bob\tAPPROVED\t" + head + "\nbob\tDISMISSED\t" + head + "\n", false, ""},
-		"comment after the approval":   {"bob\tAPPROVED\t" + head + "\nbob\tCOMMENTED\t" + head + "\n", false, "bob"},
-		"second reviewer approves":     {"bob\tCHANGES_REQUESTED\t" + head + "\ncarol\tAPPROVED\t" + head + "\n", false, "carol"},
-		"login that is not a login":    {"$(touch pwned)\tAPPROVED\t" + head + "\n", false, ""},
-		"bot approval":                 {"helper[bot]\tAPPROVED\t" + head + "\n", false, ""},
-		"no reviews":                   {"", false, ""},
-		"gh fails":                     {"bob\tAPPROVED\t" + head + "\n", true, ""},
+		"approval of the head":          {"bob\tAPPROVED\t" + head + "\tMEMBER\n", false, "bob"},
+		"author's own approval":         {"alice\tAPPROVED\t" + head + "\tMEMBER\n", false, ""},
+		"approval of an older commit":   {"bob\tAPPROVED\t" + old + "\tMEMBER\n", false, ""},
+		"changes requested afterwards":  {"bob\tAPPROVED\t" + head + "\tMEMBER\nbob\tCHANGES_REQUESTED\t" + head + "\tMEMBER\n", false, ""},
+		"dismissed afterwards":          {"bob\tAPPROVED\t" + head + "\tMEMBER\nbob\tDISMISSED\t" + head + "\tMEMBER\n", false, ""},
+		"comment after the approval":    {"bob\tAPPROVED\t" + head + "\tMEMBER\nbob\tCOMMENTED\t" + head + "\tMEMBER\n", false, "bob"},
+		"second reviewer approves":      {"bob\tCHANGES_REQUESTED\t" + head + "\tMEMBER\ncarol\tAPPROVED\t" + head + "\tMEMBER\n", false, "carol"},
+		"login that is not a login":     {"$(touch pwned)\tAPPROVED\t" + head + "\tMEMBER\n", false, ""},
+		"bot approval":                  {"helper[bot]\tAPPROVED\t" + head + "\tMEMBER\n", false, ""},
+		"no reviews":                    {"", false, ""},
+		"gh fails":                      {"bob\tAPPROVED\t" + head + "\tMEMBER\n", true, ""},
+		"contributor approval":          {"bob\tAPPROVED\t" + head + "\tCONTRIBUTOR\n", false, ""},
+		"outsider approval":             {"bob\tAPPROVED\t" + head + "\tNONE\n", false, ""},
+		"owner approval":                {"bob\tAPPROVED\t" + head + "\tOWNER\n", false, "bob"},
+		"collaborator approval":         {"bob\tAPPROVED\t" + head + "\tCOLLABORATOR\n", false, "bob"},
+		"bot listed before a member":    {"dependabot[bot]\tAPPROVED\t" + head + "\tMEMBER\ncarol\tAPPROVED\t" + head + "\tMEMBER\n", false, "carol"},
+		"invalid login before a member": {"$(touch pwned)\tAPPROVED\t" + head + "\tMEMBER\ncarol\tAPPROVED\t" + head + "\tMEMBER\n", false, "carol"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -260,6 +266,91 @@ func TestTrustCIApprovalScriptPicksOnlyAValidApprovalOfTheHead(t *testing.T) {
 			}
 			if args := mustReadAbs(t, filepath.Join(dir, "args")); !strings.Contains(args, "repos/owner/app/pulls/7/reviews") {
 				t.Fatalf("gh args = %q", args)
+			}
+		})
+	}
+}
+
+// approvalBase commits a project with the trust layer on and returns the
+// base commit.
+func approvalBase(t *testing.T, config string) (string, string) {
+	t.Helper()
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, config)
+	writeMinimalFeatureMap(t, root)
+	return root, commitAll(t, root, "enable trust")
+}
+
+// blockingRules runs check with an approval and returns the rules of the
+// violations that still fail.
+func blockingRules(t *testing.T, root, base string) (map[string][]string, error) {
+	t.Helper()
+	out, err := runTrustCapture("check", "--cwd", root, "--base-ref", base, "--approved-by", "alice", "--json")
+	report := decodeJSON(t, out)
+	failing := map[string][]string{}
+	for _, raw := range report["violations"].([]any) {
+		v := raw.(map[string]any)
+		if v["outcome"] == "accepted" {
+			continue
+		}
+		failing[v["rule"].(string)] = append(failing[v["rule"].(string)], v["message"].(string))
+	}
+	return failing, err
+}
+
+// L21 (1): an approval never accepts secret_allow: the secret and the .env
+// still fail, and so does the secret_allow addition, with its fix.
+func TestTrustCheckApprovedByNeverAcceptsSecretAllow(t *testing.T) {
+	root, base := approvalBase(t, "version: 1\nenabled: true\nfeature_map: .dev-trust/feature-map.yaml\n")
+	writeProjectFile(t, root, ".dev-trust/trust.yaml", "version: 1\nenabled: true\nfeature_map: .dev-trust/feature-map.yaml\nguardrails:\n  secret_allow: [\"**\"]\n")
+	writeProjectFile(t, root, "web/config.ts", "export const key = '"+"AKIA"+"ABCDEFGHIJKLMNOP"+"'\n")
+	writeProjectFile(t, root, ".env", "TOKEN=abc\n")
+	commitAll(t, root, "hide secrets")
+
+	failing, err := blockingRules(t, root, base)
+
+	if err == nil {
+		t.Fatal("check passed with secret_allow added under an approval")
+	}
+	weakened := strings.Join(failing[trust.RuleGuardrailsWeakened], "\n")
+	if !strings.Contains(weakened, "guardrails.secret_allow added **") || !strings.Contains(weakened, "an approval cannot accept") {
+		t.Fatalf("secret_allow violation = %q; want it failing with the approval explained", weakened)
+	}
+	if len(failing[trust.RuleSecret]) == 0 || len(failing[trust.RuleCredentialFile]) == 0 {
+		t.Fatalf("failing = %v; want the AWS key and .env still failing", failing)
+	}
+}
+
+// L21 (2): a driver change, enabled: false and config removal stay failing
+// under an approval.
+func TestTrustCheckApprovedByNeverAcceptsDriverOrLayerChanges(t *testing.T) {
+	const config = "version: 1\nenabled: true\nfeature_map: .dev-trust/feature-map.yaml\ndrivers:\n  - name: smoke\n    kind: command\n    run: [\"false\"]\n"
+	for name, change := range map[string]func(t *testing.T, root string){
+		"driver changed": func(t *testing.T, root string) {
+			writeProjectFile(t, root, ".dev-trust/trust.yaml", strings.Replace(config, `["false"]`, `["true"]`, 1))
+		},
+		"driver removed": func(t *testing.T, root string) {
+			writeProjectFile(t, root, ".dev-trust/trust.yaml", "version: 1\nenabled: true\nfeature_map: .dev-trust/feature-map.yaml\n")
+		},
+		"layer disabled": func(t *testing.T, root string) {
+			writeProjectFile(t, root, ".dev-trust/trust.yaml", strings.Replace(config, "enabled: true", "enabled: false", 1))
+		},
+		"config removed": func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, ".dev-trust", "trust.yaml")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, base := approvalBase(t, config)
+			change(t, root)
+			commitAll(t, root, name)
+
+			failing, err := blockingRules(t, root, base)
+
+			messages := strings.Join(failing[trust.RuleGuardrailsWeakened], "\n")
+			if err == nil || !strings.Contains(messages, "an approval cannot accept") {
+				t.Fatalf("check = %v, failing %v; want guardrails-weakened failing with the approval explained", err, failing)
 			}
 		})
 	}

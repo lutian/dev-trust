@@ -118,7 +118,7 @@ func runTrustCI(args []string, stdout io.Writer) error {
 	_, _ = fmt.Fprintf(stdout, "trust ci: the gate runs from the copy of %s on the base branch, so merge it there first; a pull request's own edits to it apply only after they are merged\n", trustCIWorkflowPath)
 	_, _ = io.WriteString(stdout, "trust ci: to block merging until the gate passes, on GitHub open Settings > Rules > Rulesets > New branch ruleset, target the default branch, enable 'Require status checks to pass' and add the check 'trust' (dev-trust never changes repository settings)\n")
 	_, _ = io.WriteString(stdout, "trust ci: dev-trust never exempts a change by itself; two paths let a person accept one:\n")
-	_, _ = io.WriteString(stdout, "  - for teams: an approving review of the pull request's head commit by someone other than its author makes the workflow pass --approved-by <login> to check and gate, which then accept guardrail weakenings (a disabled rule, baseline growth, a new unproven-specs entry) and name the approver; secrets, failing drivers, unproven specs without an entry and bugs without a lesson still fail\n")
+	_, _ = io.WriteString(stdout, "  - for teams: an approving review of the pull request's head commit by an owner, member or collaborator of the repository other than its author (bots never count) makes the workflow pass --approved-by <login> to check and gate, which then accept and name the approver for only a disabled or loosened code rule, a removed or changed custom rule, a loosened architecture, baseline growth and a new unproven-specs entry; an approval never accepts secret_allow additions, driver, environment, feature map or other proof settings, enabled: false or a removed configuration, and secrets, failing drivers, unproven specs without an entry and bugs without a lesson still fail\n")
 	_, _ = io.WriteString(stdout, "  - for anyone: the gate fails and a person allowed in the ruleset's bypass list (for example a repository admin) merges anyway; GitHub records the bypass\n")
 	if len(described) > 0 {
 		_, _ = fmt.Fprintf(stdout, "warning: add the toolchain for command drivers to the workflow: %s\n", strings.Join(described, ", "))
@@ -205,8 +205,9 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string, commands []string) stri
 	// The approving review is read before any pull request code runs. Every
 	// value reaches the shell through env, never through an expression, and
 	// the login must match GitHub's login pattern.
-	w("      # A reviewer other than the author whose latest review approves the")
-	w("      # head commit accepts the guardrail weakenings this pull request makes")
+	w("      # A reviewer other than the author, an owner, member or collaborator")
+	w("      # of the repository and not a bot, whose latest review approves the")
+	w("      # head commit accepts the approvable weakenings this pull request makes")
 	w("      # (check and gate --approved-by). Comments do not change a review.")
 	w("      - name: Find an approving review")
 	w("        id: approval")
@@ -218,12 +219,14 @@ func trustCIWorkflow(cfg trust.Config, repo, ref string, commands []string) stri
 	w("          PR_AUTHOR: ${{ github.event.pull_request.user.login }}")
 	w("          HEAD_SHA: ${{ github.event.pull_request.head.sha }}")
 	w("        run: |")
-	w("          if ! reviews=\"$(gh api --paginate \"repos/$REPO/pulls/$PR_NUMBER/reviews\" --jq '.[] | select(.user != null) | [.user.login, .state, .commit_id] | @tsv')\"; then")
+	w("          if ! reviews=\"$(gh api --paginate \"repos/$REPO/pulls/$PR_NUMBER/reviews\" --jq '.[] | select(.user != null and .user.type != \"Bot\") | [.user.login, .state, .commit_id, .author_association] | @tsv')\"; then")
 	w("            echo \"::warning::dev-trust could not read the reviews; no approval applies\"")
 	w("            reviews=\"\"")
 	w("          fi")
 	w("          approver=\"$(printf '%%s\\n' \"$reviews\" | awk -F '\\t' '")
 	w("            $2 == \"COMMENTED\" || $2 == \"PENDING\" || $1 == \"\" { next }")
+	w("            $4 != \"OWNER\" && $4 != \"MEMBER\" && $4 != \"COLLABORATOR\" { next }")
+	w("            $1 ~ /\\[bot\\]$/ || $1 !~ /^[A-Za-z0-9]([A-Za-z0-9]|-[A-Za-z0-9])*$/ { next }")
 	w("            !($1 in state) { order[++n] = $1 }")
 	w("            { state[$1] = $2; commit[$1] = $3 }")
 	w("            END {")

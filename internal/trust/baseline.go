@@ -159,75 +159,87 @@ func BaselineGrowth(base, current Baseline) []Violation {
 }
 
 func growthViolation(detail string) Violation {
-	return Violation{Path: BaselineRelPath, Rule: RuleBaselineGrowth, Message: "the baseline may only shrink: " + detail}
+	return Violation{Path: BaselineRelPath, Rule: RuleBaselineGrowth, Message: "the baseline may only shrink: " + detail, Approvable: true}
 }
 
 // ConfigWeakening reports every way the current configuration relaxes the
 // guardrails relative to the base revision.
+//
+// Only loosened code rules are approvable: a disabled or no longer enabled
+// rule, a removed or changed custom rule or comment syntax, a loosened new-project profile and
+// a removed or moved architecture map. Everything else hides secrets or drops
+// proof (the layer, the mode, secret_allow, drivers, environment, feature
+// map, feature roots, e2e tests, skill evals) and an approval never accepts
+// it.
 func ConfigWeakening(base, current Config) []Violation {
-	var weakened []string
+	var weakened []weakening
 	if base.Enabled && !current.Enabled {
-		weakened = append(weakened, "trust layer disabled (enabled: false)")
+		weakened = append(weakened, weakening{detail: "trust layer disabled (enabled: false)"})
 	}
-	weakened = append(weakened, ProfileWeakening(base, current)...)
+	for _, detail := range ProfileWeakening(base, current) {
+		weakened = append(weakened, weakening{detail: detail, approvable: true})
+	}
 	for _, glob := range current.Guardrails.SecretAllow {
 		if !contains(base.Guardrails.SecretAllow, glob) {
-			weakened = append(weakened, fmt.Sprintf("guardrails.secret_allow added %s", glob))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("guardrails.secret_allow added %s", glob)})
 		}
 	}
 	switch {
 	case base.Architecture != "" && current.Architecture == "":
-		weakened = append(weakened, fmt.Sprintf("architecture map %s removed", base.Architecture))
+		weakened = append(weakened, weakening{detail: fmt.Sprintf("architecture map %s removed", base.Architecture), approvable: true})
 	case base.Architecture != "" && path.Clean(current.Architecture) != path.Clean(base.Architecture):
-		weakened = append(weakened, fmt.Sprintf("architecture map moved from %s to %s", base.Architecture, current.Architecture))
+		weakened = append(weakened, weakening{detail: fmt.Sprintf("architecture map moved from %s to %s", base.Architecture, current.Architecture), approvable: true})
 	}
 	switch {
 	case base.Mode == ModeNew && current.Mode != ModeNew:
-		weakened = append(weakened, fmt.Sprintf("mode changed from new to %s", modeName(current.Mode)))
+		weakened = append(weakened, weakening{detail: fmt.Sprintf("mode changed from new to %s", modeName(current.Mode))})
 	case base.Mode == "" && current.Mode == ModeLegacy:
-		weakened = append(weakened, "mode changed from unset (every base rule) to legacy")
+		weakened = append(weakened, weakening{detail: "mode changed from unset (every base rule) to legacy", approvable: true})
 	}
 	if current.Mode == ModeLegacy {
 		for _, rule := range base.Guardrails.Enable {
 			if !contains(current.Guardrails.Enable, rule) {
-				weakened = append(weakened, fmt.Sprintf("rule %s no longer enabled", rule))
+				weakened = append(weakened, weakening{detail: fmt.Sprintf("rule %s no longer enabled", rule), approvable: true})
 			}
 		}
 	}
 	for _, rule := range current.Guardrails.Disable {
 		if !contains(base.Guardrails.Disable, rule) {
-			weakened = append(weakened, fmt.Sprintf("rule %s disabled", rule))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("rule %s disabled", rule), approvable: true})
 		}
+	}
+	for _, detail := range commentSyntaxWeakening(base.Guardrails.CommentSyntax, current.Guardrails.CommentSyntax) {
+		weakened = append(weakened, weakening{detail: detail, approvable: true})
 	}
 	for _, root := range base.Guardrails.FeatureRoots {
 		if !containsCleanPath(current.Guardrails.FeatureRoots, root) {
-			weakened = append(weakened, fmt.Sprintf("feature root %s removed", root))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("feature root %s removed", root)})
 		}
 	}
 	for _, rule := range base.Guardrails.Custom {
 		match, found := findCustomRule(current.Guardrails.Custom, rule.ID)
 		switch {
 		case !found:
-			weakened = append(weakened, fmt.Sprintf("custom rule %s removed", rule.ID))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("custom rule %s removed", rule.ID), approvable: true})
 		case !reflect.DeepEqual(match, rule):
-			weakened = append(weakened, fmt.Sprintf("custom rule %s changed", rule.ID))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("custom rule %s changed", rule.ID), approvable: true})
 		}
 	}
 	switch {
 	case base.Environment.Compose != "" && current.Environment.Compose == "":
-		weakened = append(weakened, fmt.Sprintf("environment %s removed", base.Environment.Compose))
+		weakened = append(weakened, weakening{detail: fmt.Sprintf("environment %s removed", base.Environment.Compose)})
 	case base.Environment.Compose != "" && path.Clean(current.Environment.Compose) != path.Clean(base.Environment.Compose):
-		weakened = append(weakened, fmt.Sprintf("environment changed from %s to %s", base.Environment.Compose, current.Environment.Compose))
+		weakened = append(weakened, weakening{detail: fmt.Sprintf("environment changed from %s to %s", base.Environment.Compose, current.Environment.Compose)})
 	}
 	switch {
 	case base.FeatureMap != "" && current.FeatureMap == "":
-		weakened = append(weakened, fmt.Sprintf("feature map %s removed", base.FeatureMap))
+		weakened = append(weakened, weakening{detail: fmt.Sprintf("feature map %s removed", base.FeatureMap)})
 	case base.FeatureMap != "" && path.Clean(current.FeatureMap) != path.Clean(base.FeatureMap):
-		weakened = append(weakened, fmt.Sprintf("feature map changed from %s to %s", base.FeatureMap, current.FeatureMap))
+		weakened = append(weakened, weakening{detail: fmt.Sprintf("feature map changed from %s to %s", base.FeatureMap, current.FeatureMap)})
 	}
 	for _, glob := range base.E2ETests {
 		if !contains(current.E2ETests, glob) {
-			weakened = append(weakened, fmt.Sprintf("e2e_tests %s removed", glob))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("e2e_tests %s removed", glob)})
 		}
 	}
 	for _, dep := range base.Environment.Dependencies {
@@ -239,14 +251,14 @@ func ConfigWeakening(base, current Config) []Violation {
 		}
 		switch {
 		case match == nil:
-			weakened = append(weakened, fmt.Sprintf("dependency %s removed", dep.Name))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("dependency %s removed", dep.Name)})
 		case !reflect.DeepEqual(*match, dep):
-			weakened = append(weakened, fmt.Sprintf("dependency %s changed", dep.Name))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("dependency %s changed", dep.Name)})
 		}
 	}
 	for _, e := range base.SkillEvals {
 		if _, found := current.SkillEvalFor(e.Skill); !found {
-			weakened = append(weakened, fmt.Sprintf("skill eval %s removed", e.Skill))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("skill eval %s removed", e.Skill)})
 		}
 	}
 	for _, driver := range base.Drivers {
@@ -261,16 +273,22 @@ func ConfigWeakening(base, current Config) []Violation {
 		}
 		switch {
 		case !found:
-			weakened = append(weakened, fmt.Sprintf("driver %s removed", driver.Name))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("driver %s removed", driver.Name)})
 		case !reflect.DeepEqual(match, driver):
-			weakened = append(weakened, fmt.Sprintf("driver %s changed", driver.Name))
+			weakened = append(weakened, weakening{detail: fmt.Sprintf("driver %s changed", driver.Name)})
 		}
 	}
 	violations := make([]Violation, 0, len(weakened))
-	for _, detail := range weakened {
-		violations = append(violations, Violation{Path: ConfigRelPath, Rule: RuleGuardrailsWeakened, Message: detail})
+	for _, w := range weakened {
+		violations = append(violations, Violation{Path: ConfigRelPath, Rule: RuleGuardrailsWeakened, Message: w.detail, Approvable: w.approvable})
 	}
 	return violations
+}
+
+// weakening is one relaxed setting and whether an approval may accept it.
+type weakening struct {
+	detail     string
+	approvable bool
 }
 
 func contains(values []string, want string) bool {
