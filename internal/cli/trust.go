@@ -208,7 +208,9 @@ COMMANDS
 OPTIONS
   --cwd <project-root>  Git work tree root of the project (required)
   --base-ref <ref>      Revision check compares the baseline and configuration
-                        against (default HEAD; CI passes the pull request base);
+                        against (default: where the branch left the default
+                        branch, or on it the parent of the oldest unpushed
+                        commit; CI passes the pull request base);
                         for run, the base of the change --changed measures
   --changed             Run only the drivers the change affects: the drivers the
                         feature map links to a feature whose paths changed since

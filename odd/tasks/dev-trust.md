@@ -67,7 +67,7 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
 - T39 [S26, S28, S29, S31] — Extract the trust core, CLI, agent hook installer and the four trust skills; rename everything; port all tests. Route: delegated (context backstop: the parent session is long). Status: done (commit below, L6).
 - T40 [S27, S28] — `dev-trust on|off`. Route: inline. Status: done (L8). Risk: item 5 (writes the user's agent config); independent verification batched with T41.
 - T41 [S30, S20, S6] — pull_request_target gate (the protection half of T23). Route: inline. Status: done (L9). Risk: item 2 (CI runs PR code under pull_request_target), item 5 (CI).
-- T42 [S26-S28, S31, S32] — README: install, on/off, commands, CI. Route: inline, after T39-T41. Status: pending.
+- T42 [S26-S28, S31, S32] — README: install, on/off, commands, CI. Route: inline, after T39-T41. Status: done (L35).
 
 ## Log
 - L1 (2026-12-02) — User asked for an isolated project installed at user level with an ON/OFF command per project, usable with any harness (quotes in S26-S28; the rest of the message named the previous host project and is redacted).
@@ -154,4 +154,5 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
   - **Cursor:** `on` says that `cursor-agent -p` does not run the stop hook.
   - **L33 low finding left open:** using the previous commit as the base breaks pushed work and depends on commit order. Pre-commit and proof-missing already cover it.
   - **Checks:** RED tests with fake binaries; the parent spot check passes.
+- L35 (2026-12-03) — T42: README.md written (about 630 lines, English) and checked against the real binary in a scratch HOME. Covered: what dev-trust is, requirements, clone and install, on/off and the runtime notes, the config, a daily workflow, skill evals, CI and exemptions, exit codes and JSON, limits and security, troubleshooting, uninstall. The writer verified every command and flag against `help`; `go install ...@latest` was not run (network). Help fixed: the default of `check --base-ref` is where the branch left the default branch, not HEAD. A missing eval.models exits 1 as a config error (left as is). Every task is closed except the open items recorded in L22 (feature-root and import-isolation gaps) and L33 (no base on the default branch).
 
