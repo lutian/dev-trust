@@ -161,3 +161,80 @@ func TestInstallTrustStopHookSkipsAgentsWithoutStopHooks(t *testing.T) {
 		t.Fatalf("result = %+v, %v", result, err)
 	}
 }
+
+func TestInstallTrustStopHookRemovesLegacyGentleAITrustHooks(t *testing.T) {
+	legacy := map[runtime.ID]struct{ rel, content string }{
+		runtime.ClaudeCode: {".claude/settings.json", `{"hooks":{"Stop":[` +
+			`{"matcher":"","hooks":[{"type":"command","command":"gentle-ai review stop-hook --agent claude-code"}]},` +
+			`{"matcher":"","hooks":[{"type":"command","command":"gentle-ai trust stop-hook --agent claude-code","timeout":180}]}]}}`},
+		runtime.Codex: {".codex/hooks.json", `{"hooks":{` +
+			`"SessionStart":[{"hooks":[{"type":"command","command":"gentle-ai trust session-hook --agent codex"}]}],` +
+			`"Stop":[{"hooks":[{"type":"command","command":"gentle-ai trust stop-hook --agent codex"},{"type":"command","command":"keep-me"}]}]}}`},
+		runtime.Cursor: {".cursor/hooks.json", `{"version":1,"hooks":{` +
+			`"sessionStart":[{"command":"gentle-ai trust session-hook --agent cursor"}],` +
+			`"stop":[{"command":"gentle-ai trust stop-hook --agent cursor"},{"command":"keep-me"}]}}`},
+	}
+	for agent, file := range legacy {
+		home := t.TempDir()
+		t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+		path := filepath.Join(home, file.rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(file.content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		result, err := InstallTrustStopHook(home, agent)
+
+		if err != nil || !result.Changed {
+			t.Fatalf("%s: result = %+v, %v", agent, result, err)
+		}
+		if len(result.Removed) == 0 {
+			t.Fatalf("%s: Removed = %v, want the legacy commands", agent, result.Removed)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if strings.Contains(text, "gentle-ai trust") {
+			t.Fatalf("%s: legacy hook kept:\n%s", agent, text)
+		}
+		for _, keep := range []string{"dev-trust stop-hook --agent " + string(agent)} {
+			if !strings.Contains(text, keep) {
+				t.Fatalf("%s: %q missing:\n%s", agent, keep, text)
+			}
+		}
+		if agent == runtime.ClaudeCode && !strings.Contains(text, "gentle-ai review stop-hook") {
+			t.Fatalf("%s: unrelated gentle-ai hook removed:\n%s", agent, text)
+		}
+		if agent != runtime.ClaudeCode && !strings.Contains(text, "keep-me") {
+			t.Fatalf("%s: unrelated hook removed:\n%s", agent, text)
+		}
+	}
+}
+
+func TestInstallTrustStopHookDropsAnEventLeftWithOnlyLegacyHooks(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"gentle-ai trust session-hook --agent claude-code"}]}]}}`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := InstallTrustStopHook(home, runtime.ClaudeCode); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "SessionStart") || strings.Contains(string(data), "null") {
+		t.Fatalf("settings = %s, want SessionStart removed", data)
+	}
+}

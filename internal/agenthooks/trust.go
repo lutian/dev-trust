@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/lutian/dev-trust/internal/filemerge"
 	"github.com/lutian/dev-trust/internal/runtime"
@@ -83,7 +84,20 @@ func InstallTrustStopHook(homeDir string, agent runtime.ID) (Result, error) {
 	if stopExists && !ok {
 		return Result{}, fmt.Errorf("hook settings %q has unsupported hooks.Stop shape: want array", path)
 	}
-	changed := false
+	var removed []string
+	for _, event := range []string{"Stop", "SessionStart"} {
+		list, ok := hooks[event].([]any)
+		if !ok {
+			continue
+		}
+		kept, gone := dropLegacyNestedHooks(list)
+		if len(gone) > 0 {
+			setOrDropHookList(hooks, event, kept)
+			removed = append(removed, gone...)
+		}
+	}
+	stop, _ = hooks["Stop"].([]any)
+	changed := len(removed) > 0
 	if !claudeHookListContains(stop, command) {
 		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": trustStopHookTimeout}}}
 		if agent == runtime.ClaudeCode {
@@ -118,7 +132,7 @@ func InstallTrustStopHook(homeDir string, agent runtime.ID) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Changed: wr.Changed, Files: []string{path}}, nil
+	return Result{Changed: wr.Changed, Files: []string{path}, Removed: removed}, nil
 }
 
 // installCursorTrustStopHook appends one flat stop command to Cursor's
@@ -157,7 +171,26 @@ func installCursorTrustStopHook(homeDir string, agent runtime.ID) (Result, error
 	if stopExists && !ok {
 		return Result{}, fmt.Errorf("hook settings %q has unsupported hooks.stop shape: want array", path)
 	}
-	changed := false
+	var removed []string
+	for _, event := range []string{"stop", "sessionStart"} {
+		list, ok := hooks[event].([]any)
+		if !ok {
+			continue
+		}
+		var kept []any
+		for _, raw := range list {
+			if entry, ok := raw.(map[string]any); ok && isLegacyTrustCommand(entry["command"]) {
+				removed = append(removed, entry["command"].(string))
+				continue
+			}
+			kept = append(kept, raw)
+		}
+		if len(kept) != len(list) {
+			setOrDropHookList(hooks, event, kept)
+		}
+	}
+	stop, _ = hooks["stop"].([]any)
+	changed := len(removed) > 0
 	if _, ok := root["version"]; !ok {
 		root["version"] = 1
 	}
@@ -199,7 +232,7 @@ func installCursorTrustStopHook(homeDir string, agent runtime.ID) (Result, error
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Changed: changed || rule.Changed, Files: append([]string{path}, rule.Files...)}, nil
+	return Result{Changed: changed || rule.Changed, Files: append([]string{path}, rule.Files...), Removed: removed}, nil
 }
 
 func installCursorTrustRule(homeDir string, agent runtime.ID) (Result, error) {
@@ -224,10 +257,66 @@ func cursorStopListContains(stop []any, command string) bool {
 	return false
 }
 
-// Result reports the files an install touched and whether any changed.
+// Result reports the files an install touched, whether any changed, and the
+// legacy hook commands it removed.
 type Result struct {
 	Changed bool
 	Files   []string
+	Removed []string
+}
+
+// isLegacyTrustCommand matches the hooks gentle-ai installed before
+// dev-trust left it: gentle-ai no longer has a trust command, so they fail
+// on every stop.
+func isLegacyTrustCommand(raw any) bool {
+	command, ok := raw.(string)
+	return ok && strings.HasPrefix(strings.TrimSpace(command), "gentle-ai trust ")
+}
+
+// setOrDropHookList stores list under event, or removes the event when no
+// hook is left, so no runtime reads a null list.
+func setOrDropHookList(hooks map[string]any, event string, list []any) {
+	if len(list) == 0 {
+		delete(hooks, event)
+		return
+	}
+	hooks[event] = list
+}
+
+// dropLegacyNestedHooks removes legacy commands from Claude Code and Codex
+// entries, and an entry left with no hooks.
+func dropLegacyNestedHooks(entries []any) ([]any, []string) {
+	var kept []any
+	var removed []string
+	for _, raw := range entries {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			kept = append(kept, raw)
+			continue
+		}
+		list, ok := item["hooks"].([]any)
+		if !ok {
+			kept = append(kept, raw)
+			continue
+		}
+		var hooks []any
+		for _, hook := range list {
+			if h, ok := hook.(map[string]any); ok && isLegacyTrustCommand(h["command"]) {
+				removed = append(removed, h["command"].(string))
+				continue
+			}
+			hooks = append(hooks, hook)
+		}
+		if len(hooks) == len(list) {
+			kept = append(kept, raw)
+			continue
+		}
+		if len(hooks) > 0 {
+			item["hooks"] = hooks
+			kept = append(kept, item)
+		}
+	}
+	return kept, removed
 }
 
 func claudeHookListContains(entries []any, command string) bool {

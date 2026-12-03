@@ -83,8 +83,12 @@ func trustOn(root, hooksDir string, stdout io.Writer) error {
 				return fmt.Errorf("dev-trust on: create the %s config folder %s: %w; fix it and rerun 'dev-trust on --cwd %s'", id, dir, err, root)
 			}
 		}
-		if _, err := installTrustStopHook(home, id); err != nil {
+		hook, err := installTrustStopHook(home, id)
+		if err != nil {
 			return fmt.Errorf("dev-trust on: install the %s stop hook: %w; fix it and rerun 'dev-trust on --cwd %s'", id, err, root)
+		}
+		if len(hook.Removed) > 0 {
+			_, _ = fmt.Fprintf(stdout, "dev-trust: removed the legacy %s hooks from %s (gentle-ai has no trust command anymore): %s\n", id, hook.Files[0], strings.Join(hook.Removed, "; "))
 		}
 		if err := installTrustSkills(runtime.SkillsDir(id, home), stdout); err != nil {
 			return fmt.Errorf("dev-trust on: install the %s skills: %w; fix it and rerun 'dev-trust on --cwd %s'", id, err, root)

@@ -167,6 +167,7 @@ dev-trust on --cwd /path/to/your/project
 | Installs the git hooks (honors `core.hooksPath`) | `pre-commit` and `pre-push` |
 | With Cursor present: installs the shell guard that blocks `git push` and `gh pr create` until delivery passes, and lists the file in `.git/info/exclude` when it creates it | `.cursor/hooks.json` in the project (beforeShellExecution) |
 | Installs the stop hook and the four skills (`trust-loop`, `trust-feedback-loop`, `trust-feature-map`, `trust-architecture`) for each runtime you have | your home folder, see below |
+| Removes the hooks gentle-ai installed before dev-trust left it (`gentle-ai trust stop-hook`, `gentle-ai trust session-hook`), which fail on every stop, and prints each one it removed | the same hook files |
 
 A runtime counts as present when its config folder exists, or when its command (`claude`, `codex`, `cursor-agent`) is on `PATH`. In that case `on` creates the folder.
 

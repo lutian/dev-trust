@@ -330,3 +330,29 @@ func TestTrustOnPrintsNoRuntimeNotesForClaudeCodeOnly(t *testing.T) {
 		t.Fatalf("on printed notes for runtimes that are not installed:\n%s", out)
 	}
 }
+
+func TestTrustOnReportsTheLegacyHooksItRemoved(t *testing.T) {
+	home := onOffHome(t)
+	root := newTrustGitRoot(t)
+	settings := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"gentle-ai trust stop-hook --agent claude-code"}]}]}}`
+	if err := os.WriteFile(settings, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runTrustCapture("on", "--cwd", root)
+
+	if err != nil {
+		t.Fatalf("on: %v\n%s", err, out)
+	}
+	want := "dev-trust: removed the legacy claude-code hooks from " + settings + " (gentle-ai has no trust command anymore): gentle-ai trust stop-hook --agent claude-code"
+	if !strings.Contains(out, want) {
+		t.Fatalf("on output = %q, want %q", out, want)
+	}
+	if text := readOnOffFile(t, settings); strings.Contains(text, "gentle-ai trust") || !strings.Contains(text, "dev-trust stop-hook --agent claude-code") {
+		t.Fatalf("settings = %s", text)
+	}
+}
