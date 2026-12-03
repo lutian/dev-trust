@@ -201,10 +201,13 @@ func TestRunTrustEvidenceListsEveryMissingPartAndWritesNothing(t *testing.T) {
 
 	out, err := runEvidence(t, root)
 
-	if err == nil || !strings.Contains(err.Error(), "3 mandatory parts are missing") {
+	// S3 is now linked by no feature and justified nowhere, so the check
+	// fails too (L30).
+	if err == nil || !strings.Contains(err.Error(), "4 mandatory parts are missing") {
 		t.Fatalf("err = %v, output %s", err, out)
 	}
 	for _, want := range []string{
+		"missing: a clean guardrail report; trust check reports 1 guardrail violation: odd/tasks/items.md feature-map-stale",
 		"missing: S3 is not proven: no passing test case named S3 (such as 'S3: ...') ran in a driver the feature map links to odd/tasks/items.md#S3; add or name that test case in a linked driver, assert what the spec states, and rerun 'dev-trust run --cwd " + root + " --feature ci', or justify it in .dev-trust/unproven-specs.yaml",
 		"missing: driver web (playwright) needs both a video and a screenshot; check its artifacts in ",
 		"missing: the risk summary; pass --risk with 'Risk: none' or the high-risk items this change touches",

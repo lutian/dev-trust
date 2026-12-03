@@ -119,5 +119,20 @@ func SkillsDir(id ID, homeDir string) string {
 	return ""
 }
 
+// Command is the runtime's command-line program, or "" for an unsupported
+// runtime. A runtime whose command is on PATH is installed even before it
+// created its configuration root.
+func Command(id ID) string {
+	switch id {
+	case ClaudeCode:
+		return "claude"
+	case Codex:
+		return "codex"
+	case Cursor:
+		return "cursor-agent"
+	}
+	return ""
+}
+
 // All lists the supported runtimes.
 func All() []ID { return []ID{ClaudeCode, Codex, Cursor} }

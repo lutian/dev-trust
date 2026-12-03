@@ -104,17 +104,21 @@ func runCursorTrustStopHook(payload trustStopHookPayload, stdout io.Writer) erro
 	return err
 }
 
-func trustDeliveryGap(root string, cfg trust.Config) string {
+// trustDeliveryGap returns why the tree is not proven yet, with its reason
+// code: proof-changed when a covering run's artifacts no longer match its
+// manifest, proof-missing otherwise. An empty reason means it is proven.
+func trustDeliveryGap(root string, cfg trust.Config) (string, string) {
+	const missingCode = "proof-missing"
 	if len(cfg.Drivers) == 0 {
 		reason := fmt.Sprintf("dev-trust: no real-flow driver is configured in %s. Do not stop. Configure a real-flow driver in .dev-trust/trust.yaml, map it to the feature in the feature map, run 'dev-trust run --cwd %s --feature <name>', and create trust evidence for the run.", root, root)
-		return reason
+		return missingCode, reason
 	}
 	scope, err := trustChangeScope(root, cfg, "")
 	if err != nil {
-		return fmt.Sprintf("dev-trust: the feature map could not be read (%v). Do not stop. Fix it, run 'dev-trust check --cwd %s', then prove the change.", err, root)
+		return missingCode, fmt.Sprintf("dev-trust: the feature map could not be read (%v). Do not stop. Fix it, run 'dev-trust check --cwd %s', then prove the change.", err, root)
 	}
 	if scope.Scoped && len(scope.Drivers) == 0 {
-		return ""
+		return "", ""
 	}
 	head, _ := gitOutput(root, "rev-parse", "HEAD")
 	head = strings.TrimSpace(head)
@@ -122,21 +126,26 @@ func trustDeliveryGap(root string, cfg trust.Config) string {
 	dirty := statusErr != nil || strings.TrimSpace(status) != ""
 	covering := trustCoveringFeatures(root, head, dirty, scope.Drivers)
 	if len(covering) > 0 && !dirty {
+		if feature, gaps := trustCoveringManifestGaps(root, covering); len(gaps) > 0 {
+			return "proof-changed", fmt.Sprintf("dev-trust: a trust run's artifacts changed after the run, so they are no longer the proof it recorded. Do not stop. Rerun 'dev-trust run --cwd %s --feature %s --changed', then 'dev-trust evidence --cwd %s --feature %s --spec <spec-file> --risk \"<summary>\"'. Never edit or delete a run's artifacts.\n%s", root, feature, root, feature, strings.Join(gaps, "\n"))
+		}
+	}
+	if len(covering) > 0 && !dirty {
 		lessons, err := trustLessonGaps(root, cfg, covering[0], "")
 		if err != nil {
-			return fmt.Sprintf("dev-trust: the trust runs could not be read (%v). Do not stop. Fix them, then rerun 'dev-trust run --cwd %s --feature %s --changed'.", err, root, covering[0])
+			return missingCode, fmt.Sprintf("dev-trust: the trust runs could not be read (%v). Do not stop. Fix them, then rerun 'dev-trust run --cwd %s --feature %s --changed'.", err, root, covering[0])
 		}
 		if len(lessons) > 0 {
-			return fmt.Sprintf("dev-trust: a trust run on this branch found a bug that has no lesson yet. Do not stop. Follow the trust-loop skill: a bug needs a test that reproduces it and a skill so it does not happen again.\n%s", strings.Join(lessons, "\n"))
+			return missingCode, fmt.Sprintf("dev-trust: a trust run on this branch found a bug that has no lesson yet. Do not stop. Follow the trust-loop skill: a bug needs a test that reproduces it and a skill so it does not happen again.\n%s", strings.Join(lessons, "\n"))
 		}
 	}
 	if len(covering) > 0 && !dirty {
 		if gaps := trustUnprovenAffectedSpecs(root, cfg, scope.Drivers, covering); len(gaps) > 0 {
-			return fmt.Sprintf("dev-trust: the trust run passed, but specs of the features this change affects are not proven by a named test case. Do not stop. Follow the trust-feedback-loop skill: name each test case with the S# it proves.\n%s", strings.Join(gaps, "\n"))
+			return missingCode, fmt.Sprintf("dev-trust: the trust run passed, but specs of the features this change affects are not proven by a named test case. Do not stop. Follow the trust-feedback-loop skill: name each test case with the S# it proves.\n%s", strings.Join(gaps, "\n"))
 		}
 	}
 	if len(covering) > 0 && !dirty && trustEvidenceCovers(root, covering, head) {
-		return ""
+		return "", ""
 	}
 	var reason string
 	if len(covering) == 0 {
@@ -170,7 +179,23 @@ func trustDeliveryGap(root string, cfg trust.Config) string {
 		}
 		reason = fmt.Sprintf("dev-trust: the trust run passed and trust evidence is missing. Do not stop. Run 'dev-trust evidence --cwd %s --feature %s --spec <spec-file> --risk \"<summary>\"'.\n%s", root, feature, strings.Join(missing, "\n"))
 	}
-	return reason
+	return missingCode, reason
+}
+
+// trustCoveringManifestGaps rechecks the manifest of each covering feature's
+// latest run and returns the first feature with gaps and those gaps.
+func trustCoveringManifestGaps(root string, covering []string) (string, []string) {
+	for _, feature := range covering {
+		run, runDir, err := latestTrustRun(root, feature)
+		if err != nil || runDir == "" {
+			continue
+		}
+		rerun := fmt.Sprintf("'dev-trust run --cwd %s --feature %s --changed'", root, feature)
+		if gaps := trustManifestGaps(run, runDir, rerun); len(gaps) > 0 {
+			return feature, gaps
+		}
+	}
+	return "", nil
 }
 
 // trustUnprovenAffectedSpecs lists, for every spec linked by a feature that

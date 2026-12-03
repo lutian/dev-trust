@@ -156,6 +156,7 @@ func CheckFeatureMap(root string, cfg Config, files []string) ([]Violation, erro
 			}
 		}
 	}
+	violations = append(violations, unlinkedSpecs(root, rel, m)...)
 	for _, file := range sorted {
 		if file == rel || !matchesAny(file, m.Roots) || matchesAny(file, m.Ignore) {
 			continue
@@ -165,6 +166,49 @@ func CheckFeatureMap(root string, cfg Config, files []string) ([]Violation, erro
 		}
 	}
 	return violations, nil
+}
+
+// unlinkedSpecs reports each spec that a spec file the map already links
+// declares and no feature links, so a new S# cannot go unproven. Spec files
+// the map does not link are not read, and a spec the unproven specs file
+// justifies (a docs-only S#) needs no feature.
+func unlinkedSpecs(root, rel string, m FeatureMap) []Violation {
+	linked := map[string]bool{}
+	if content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(UnprovenSpecsRelPath))); err == nil {
+		if unproven, err := ParseUnprovenSpecs(content); err == nil {
+			for _, entry := range unproven.Specs {
+				linked[entry.Spec] = true
+			}
+		}
+	}
+	var files []string
+	for _, f := range m.Features {
+		for _, ref := range f.Specs {
+			file, _, ok := strings.Cut(ref, "#")
+			if !ok || validRelGlob(file) != nil {
+				continue
+			}
+			if !contains(files, file) {
+				files = append(files, file)
+			}
+			linked[ref] = true
+		}
+	}
+	sort.Strings(files)
+	var violations []Violation
+	for _, file := range files {
+		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
+		if err != nil {
+			continue
+		}
+		for _, id := range SpecIDs(content) {
+			ref := file + "#" + id
+			if !linked[ref] {
+				violations = append(violations, Violation{Path: file, Rule: RuleFeatureMapStale, Message: fmt.Sprintf("spec %s is linked by no feature in %s; link it in the feature map under the feature that implements it", ref, rel)})
+			}
+		}
+	}
+	return violations
 }
 
 // specExists reports whether ref (file.md#S3) names a file that lists that

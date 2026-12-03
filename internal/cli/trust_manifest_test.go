@@ -140,3 +140,71 @@ func TestTrustEvidenceRefusesARunWithoutAManifest(t *testing.T) {
 		t.Fatalf("a run without a manifest was accepted: %v\n%s", err, out)
 	}
 }
+
+// L30: the delivery verdict rechecks the covering run's manifest, so a run
+// artifact changed after evidence blocks verify and the stop hook.
+func TestDeliveryBlocksWhenARunArtifactChangesAfterEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(t *testing.T, runDir string)
+		gap    string
+	}{
+		{"junit deleted", func(t *testing.T, runDir string) {
+			if err := os.Remove(filepath.Join(runDir, "unit-junit", "reports", "junit.xml")); err != nil {
+				t.Fatal(err)
+			}
+		}, "artifact unit-junit/reports/junit.xml is missing from trust run"},
+		{"log appended", func(t *testing.T, runDir string) {
+			f, err := os.OpenFile(filepath.Join(runDir, "unit.log"), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if _, err := f.WriteString("all good\n"); err != nil {
+				t.Fatal(err)
+			}
+		}, "artifact unit.log changed after trust run"},
+		{"spec case renamed", func(t *testing.T, runDir string) {
+			path := filepath.Join(runDir, "unit-junit", "reports", "junit.xml")
+			content, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(content), "S1:") {
+				t.Fatalf("junit: %q %v", content, err)
+			}
+			if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(content), "S1:", "S9:")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "artifact unit-junit/reports/junit.xml changed after trust run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			root, runDir := manifestProject(t)
+			if out, err := manifestEvidence(root); err != nil {
+				t.Fatalf("evidence: %v\n%s", err, out)
+			}
+			if out, err := runTrustCapture("verify", "--cwd", root, "--json"); err != nil {
+				t.Fatalf("verify before the change: %v\n%s", err, out)
+			}
+			tc.mutate(t, runDir)
+
+			out, err := runTrustCapture("verify", "--cwd", root, "--json")
+			got := decodeJSON(t, out)
+			reasons, _ := got["reasons"].([]any)
+			if ExitCode(err) != 1 || got["status"] != "blocked" || len(reasons) != 1 {
+				t.Fatalf("verify: %v %v", got, err)
+			}
+			reason := reasons[0].(map[string]any)
+			next := "dev-trust run --cwd " + root + " --feature f --changed"
+			if reason["code"] != "proof-changed" || reason["actionable"] != true || reason["next"] != next || !strings.Contains(reason["message"].(string), tc.gap) {
+				t.Fatalf("reason: %v", reason)
+			}
+			hook, err := runStopHook(t, "claude-code", stopPayload(root, "proof-changed"))
+			if err != nil || !strings.Contains(hook, "dev-trust [proof-changed]") || !strings.Contains(hook, tc.gap) || !strings.Contains(hook, next) {
+				t.Fatalf("stop hook: %q %v", hook, err)
+			}
+			gate, err := runTrustCapture("gate", "--cwd", root, "--feature", "f")
+			if err == nil || !strings.Contains(gate, tc.gap) {
+				t.Fatalf("gate: %q %v", gate, err)
+			}
+		})
+	}
+}

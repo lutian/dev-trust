@@ -69,6 +69,7 @@ func TestTrustOnEnablesAProjectAndInstallsItsHooksAndSkills(t *testing.T) {
 func TestTrustOnSkipsRuntimesThatAreNotInstalled(t *testing.T) {
 	home := onOffHome(t)
 	root := newTrustGitRoot(t)
+	pathWithGit(t, true)
 
 	if out, err := runTrustCapture("on", "--cwd", root); err != nil {
 		t.Fatalf("on: %v\n%s", err, out)
@@ -213,5 +214,45 @@ func TestTrustOnWarnsWhenDevTrustIsNotOnPath(t *testing.T) {
 	out, err = runTrustCapture("on", "--cwd", root)
 	if err != nil || strings.Contains(out, "not on PATH") {
 		t.Fatalf("with dev-trust on PATH: %v\n%s", err, out)
+	}
+}
+
+// L30: a runtime whose command is on PATH counts as installed even before it
+// created its config folder; on creates the folder and installs into it.
+func TestTrustOnInstallsForARuntimeOnPathWithoutItsConfigFolder(t *testing.T) {
+	for _, tc := range []struct {
+		binary string
+		id     string
+		dir    string
+	}{
+		{"claude", "claude-code", ".claude"},
+		{"codex", "codex", ".codex"},
+		{"cursor-agent", "cursor", ".cursor"},
+	} {
+		t.Run(tc.binary, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("CODEX_HOME", "")
+			root := newTrustGitRoot(t)
+			pathWithGit(t, true)
+			bin := os.Getenv("PATH")
+			if err := os.WriteFile(filepath.Join(bin, tc.binary), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := runTrustCapture("on", "--cwd", root)
+
+			if err != nil || strings.Contains(out, "no agent runtime found") || !strings.Contains(out, "stop hook and skills installed for "+tc.id) {
+				t.Fatalf("on: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(home, tc.dir, "skills", "trust-loop", "SKILL.md")); err != nil {
+				t.Fatalf("skills not installed in %s: %v", tc.dir, err)
+			}
+			for _, other := range []string{".claude", ".codex", ".cursor"} {
+				if _, err := os.Stat(filepath.Join(home, other)); other != tc.dir && !os.IsNotExist(err) {
+					t.Fatalf("on created %s for a runtime that is not installed (err=%v)", other, err)
+				}
+			}
+		})
 	}
 }

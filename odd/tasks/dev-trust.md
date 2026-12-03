@@ -134,4 +134,10 @@ Done in the source and ported by T39: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T
     - `on` says "no agent runtime found" when `claude` is on PATH but `~/.claude` does not exist yet.
     - E2E case renames are unguarded when the config sets no `e2e_tests` glob.
   - **Note:** Claude Code 2.1.334 labels every block as a "stop hook problem", although the hook exits 0 with valid JSON.
+- L31 (2026-12-03) — L30 findings fixed by a writer (scratch HOME):
+  - **(1) Changed run artifacts:** verify, the stop hook and gate recheck the covering run's manifest through trustManifestGaps. A changed or missing artifact, or a run with no manifest, blocks with `proof-changed`, actionable, and `next` = `dev-trust run --cwd <root> --feature <f> --changed`. RED test: junit deleted, .log appended, the S# renamed in the stored JUnit.
+  - **(2) Unlinked S#:** check reports an S# in a linked spec file that no feature links. An S# justified in unproven-specs.yaml is skipped (adding a justification is already guardrails-weakened).
+  - **(3) `on` and missing config dirs:** `on` creates a runtime's config dir when its CLI (claude, codex, cursor-agent) is on PATH.
+  - **Parent spot check:** vet, gofmt and `go test ./...` pass; grep empty.
+  - **Risk:** item 3 (new block reasons in check and delivery).
 

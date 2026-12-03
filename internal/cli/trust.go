@@ -59,7 +59,9 @@ COMMANDS
   on        Switch dev-trust on in a project: create .dev-trust/trust.yaml
             when missing (as init does) or set enabled: true, install the
             git hooks, and install the agent stop hook and skills for each
-            runtime this user has (Claude Code, Codex, Cursor); warns when
+            runtime this user has (Claude Code, Codex, Cursor): its config
+            folder exists, or its command (claude, codex, cursor-agent) is
+            on PATH and on creates the folder; warns when
             dev-trust is not on PATH, since those hooks run it (install it
             with go install github.com/lutian/dev-trust/cmd/dev-trust@latest)
   off       Switch it off: set enabled: false and remove the git hooks; the
@@ -135,17 +137,21 @@ COMMANDS
             all are there; then writes EVIDENCE.md and evidence.json (the
             record the delivery decision reads) under the git directory
   gate      The delivery gate CI runs after the drivers: the latest run of
-            --feature passed on this commit, covers every driver the change
-            affects (against --base-ref), and proves each spec those
+            --feature passed on this commit, still holds the artifacts its
+            manifest recorded, covers every driver the change affects
+            (against --base-ref), and proves each spec those
             drivers' features link by a passing case named with its S#, or
             a justification in .dev-trust/unproven-specs.yaml; with
             --approved-by, each spec justified by an entry the base does not
             have is reported as accepted with that reviewer's login
   verify    The delivery verdict on demand, for runtimes without a stop
             hook: the same decision the stop hook makes (check, a passing
-            run of the change, lessons, proven specs, and an evidence.json
-            for this commit), persisted to delivery.json; never holds the
-            agent. --json prints the dev-trust.delivery/v1 verdict
+            run of the change whose artifacts still match its manifest,
+            lessons, proven specs, and an evidence.json for this commit),
+            persisted to delivery.json; never holds the agent. A changed or
+            deleted run artifact blocks with reason proof-changed and the
+            rerun command as next. --json prints the dev-trust.delivery/v1
+            verdict
   pr        Open a pull request whose body is the evidence package: refuses
             unless the branch is pushed with no unpushed commits and the
             evidence is complete, then runs 'gh pr create' against --base

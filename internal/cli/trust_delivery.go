@@ -74,8 +74,8 @@ func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
 	if loadErr != nil {
 		return nil, loadErr
 	}
-	if reason := trustDeliveryGap(root, cfg); reason != "" {
-		v.Reasons = append(v.Reasons, trustDeliveryReason{Code: "proof-missing", Message: reason, Actionable: true, Next: firstQuotedCommand(reason)})
+	if code, reason := trustDeliveryGap(root, cfg); reason != "" {
+		v.Reasons = append(v.Reasons, trustDeliveryReason{Code: code, Message: reason, Actionable: true, Next: firstQuotedCommand(reason)})
 		return v, nil
 	}
 	v.Status, v.Outcome = "passed", trust.OutcomePassed
@@ -105,7 +105,7 @@ func trustDeliveryContinuation(cwd, sessionID string, looping bool) (string, err
 	case len(verdict.Reasons) > 0 && verdict.Reasons[0].Actionable:
 		first := verdict.Reasons[0]
 		reason = fmt.Sprintf("dev-trust [%s]: %s", first.Code, strings.TrimPrefix(first.Message, "dev-trust: "))
-		if first.Code == "proof-missing" {
+		if first.Code == "proof-missing" || first.Code == "proof-changed" {
 			suffix = "-delivery"
 		}
 	}

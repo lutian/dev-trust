@@ -548,3 +548,31 @@ func ensureArchitecture(t *testing.T, root string) {
 	}
 	writeProjectFile(t, root, ".dev-trust/architecture.yaml", "version: 1\ntop_level: [web, src, app]\nlayers:\n  - name: app\n    paths: [web, src, app]\n")
 }
+
+// L30: a new S# in a spec file the map already links blocks until a feature
+// links it; a spec file the map does not link is not read.
+func TestRunTrustCheckBlocksASpecNoFeatureLinks(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\nfeature_map: .dev-trust/feature-map.yaml\n")
+	writeProjectFile(t, root, "src/cart.ts", "export const cart = 1\n")
+	writeProjectFile(t, root, "odd/tasks/cart.md", "# Cart\n\n## Specs\n- S1 — the cart holds the items.\n")
+	writeProjectFile(t, root, "odd/tasks/other.md", "# Other\n\n## Specs\n- S1 — elsewhere.\n- S2 — elsewhere too.\n")
+	writeProjectFile(t, root, ".dev-trust/feature-map.yaml", "version: 1\nroots: [src]\nfeatures:\n  - name: cart\n    summary: Holds the items to buy\n    where: Header -> Cart icon\n    usage: Click the icon to see the items\n    paths: [src/cart.ts]\n    specs: [odd/tasks/cart.md#S1]\n")
+	if out, err := runTrustCapture("check", "--cwd", root); err != nil {
+		t.Fatalf("linked specs: err = %v, output %s", err, out)
+	}
+
+	writeProjectFile(t, root, "odd/tasks/cart.md", "# Cart\n\n## Specs\n- S1 — the cart holds the items.\n- S2 — the cart shows the total.\n")
+	out, err := runTrustCapture("check", "--cwd", root, "--json")
+
+	report := decodeJSON(t, out)
+	violations, _ := report["violations"].([]any)
+	if err == nil || len(violations) != 1 {
+		t.Fatalf("err = %v, violations %v; want one block for the unlinked spec", err, violations)
+	}
+	v := violations[0].(map[string]any)
+	want := "spec odd/tasks/cart.md#S2 is linked by no feature in .dev-trust/feature-map.yaml; link it in the feature map under the feature that implements it and rerun 'dev-trust check --cwd " + root + "'"
+	if v["rule"] != "feature-map-stale" || v["path"] != "odd/tasks/cart.md" || v["message"] != want || v["next"] != "dev-trust check --cwd "+root {
+		t.Fatalf("violation = %v; want message %q", v, want)
+	}
+}

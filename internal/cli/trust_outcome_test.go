@@ -230,8 +230,9 @@ func writeRecordedRun(t *testing.T, root, head string) {
 			t.Fatal(err)
 		}
 	}
+	results := []trust.DriverResult{{Name: "web", Kind: trust.DriverPlaywright, Passed: true, Artifacts: []string{video, shot}, Seconds: 1}}
 	encoded, _ := json.Marshal(trustRunReport{Schema: "dev-trust.run/v1", Feature: "checkout", Commit: head, Passed: true, Artifacts: dir,
-		Results: []trust.DriverResult{{Name: "web", Kind: trust.DriverPlaywright, Passed: true, Artifacts: []string{video, shot}, Seconds: 1}}})
+		Results: results, Manifest: &trustRunManifest{Inputs: []trustFileDigest{}, Artifacts: trustArtifactDigests(dir, results)}})
 	if err := os.WriteFile(filepath.Join(dir, "report.json"), encoded, 0o644); err != nil {
 		t.Fatal(err)
 	}

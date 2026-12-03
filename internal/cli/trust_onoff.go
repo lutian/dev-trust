@@ -23,7 +23,9 @@ var trustEnabledLine = regexp.MustCompile(`(?m)^enabled:[ \t]*(true|false)[ \t]*
 
 // runTrustOnOff switches dev-trust on or off in one project. On enables the
 // config (creating it when missing), installs the project's git hooks, and
-// installs the agent stop hook and skills for every runtime this user has.
+// installs the agent stop hook and skills for every runtime this user has: one
+// whose config folder exists, or whose command is on PATH (on then creates
+// its config folder).
 // Off disables the config and removes the git hooks; the user-level agent
 // hooks and skills stay, since other projects may be on, and they do nothing
 // in a project that is off.
@@ -68,7 +70,17 @@ func trustOn(root, hooksDir string, stdout io.Writer) error {
 	for _, id := range runtime.All() {
 		dir := runtime.GlobalConfigDir(id, home)
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			continue
+			if _, err := exec.LookPath(runtime.Command(id)); err != nil {
+				continue
+			}
+			if id == runtime.Codex {
+				if err := runtime.ValidateCodexHome(home); err != nil {
+					return fmt.Errorf("dev-trust on: %w; fix CODEX_HOME and rerun 'dev-trust on --cwd %s'", err, root)
+				}
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("dev-trust on: create the %s config folder %s: %w; fix it and rerun 'dev-trust on --cwd %s'", id, dir, err, root)
+			}
 		}
 		if _, err := installTrustStopHook(home, id); err != nil {
 			return fmt.Errorf("dev-trust on: install the %s stop hook: %w; fix it and rerun 'dev-trust on --cwd %s'", id, err, root)
@@ -80,7 +92,7 @@ func trustOn(root, hooksDir string, stdout io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(stdout, "dev-trust: on in %s\n", root)
 	if len(agents) == 0 {
-		_, _ = fmt.Fprintln(stdout, "dev-trust: no agent runtime found (Claude Code, Codex, Cursor); the git hooks and CI still apply")
+		_, _ = fmt.Fprintln(stdout, "dev-trust: no agent runtime found (no ~/.claude, Codex home or ~/.cursor folder, and no claude, codex or cursor-agent on PATH); the git hooks and CI still apply")
 	} else {
 		_, _ = fmt.Fprintf(stdout, "dev-trust: stop hook and skills installed for %s\n", strings.Join(agents, ", "))
 	}

@@ -15,8 +15,8 @@ const trustGateUsage = "usage: dev-trust gate --cwd <project-root> --feature <na
 
 // runTrustGate is the delivery gate CI runs after the drivers: the latest run
 // of --feature passed on this exact commit, covers every driver the change
-// affects, and proves every spec those drivers' features link by a named
-// passing case (or the unproven specs file justifies it). With
+// affects, still holds the artifacts its manifest recorded, and proves every
+// spec those drivers' features link by a named passing case (or the unproven specs file justifies it). With
 // --approved-by, each spec justified by an entry the base does not have is
 // reported as accepted by that reviewer; nothing else changes.
 func runTrustGate(args []string, stdout io.Writer) error {
@@ -77,7 +77,8 @@ func runTrustGate(args []string, stdout io.Writer) error {
 			gaps = append(gaps, fmt.Sprintf("driver %s (%s) has no passing trust run of feature %s for %s; run 'dev-trust run --cwd %s --feature %s' on this commit", spec.Name, spec.Kind, feature, shortCommit(head), root, feature))
 		}
 	} else {
-		gaps = trustUnprovenAffectedSpecs(root, cfg, scope.Drivers, []string{feature})
+		_, gaps = trustCoveringManifestGaps(root, []string{feature})
+		gaps = append(gaps, trustUnprovenAffectedSpecs(root, cfg, scope.Drivers, []string{feature})...)
 	}
 	if approvedBy != "" {
 		base := baseRef

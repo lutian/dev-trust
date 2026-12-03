@@ -285,6 +285,7 @@ func TestTrustStopHookIsSilentOnCursorWhenTheRunRecordedTheTree(t *testing.T) {
   "dirty": false,
   "passed": true,
   "artifacts": "` + dir + `",
+  "manifest": {"inputs": [], "artifacts": []},
   "results": [{
     "name": "web",
     "kind": "playwright",
@@ -367,6 +368,7 @@ func TestTrustStopHookFollowsUpOnCursorWhenEvidenceIsMissing(t *testing.T) {
   "dirty": false,
   "passed": true,
   "artifacts": "` + dir + `",
+  "manifest": {"inputs": [], "artifacts": []},
   "results": [{
     "name": "web",
     "kind": "playwright",

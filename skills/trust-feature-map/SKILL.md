@@ -58,6 +58,7 @@ features:
 | `feature X: path P matches no file` | Point `paths` at the code's new location, or remove the feature if the code is gone. |
 | `feature X: spec F#Sn not found` | Link the spec that exists, or restore it in the feature document. |
 | `feature X: driver D is not in .dev-trust/trust.yaml` | Link an existing driver, or add the driver to the trust config. |
+| `spec F#Sn is linked by no feature in <map>` | Link it in the feature map under the feature that implements it, then rerun `dev-trust check`. Only spec files the map already links are read; a spec justified in `.dev-trust/unproven-specs.yaml` needs no feature. |
 | `<file>: no feature in <map> covers this file` | Add the file to the feature it implements, add a new feature, or `ignore` it if it is generated. |
 | `the feature map is missing` | Generate the map (next section). |
 
