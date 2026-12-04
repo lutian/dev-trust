@@ -18,7 +18,7 @@ dev-trust on --cwd /path/to/your/project
 5. [Using dev-trust with your agent](#using-dev-trust-with-your-agent) (Claude Code, Codex, Cursor)
 6. [Configuration: `.dev-trust/trust.yaml`](#configuration-dev-trusttrustyaml)
 7. [Daily workflow for one task](#daily-workflow-for-one-task)
-8. [Skill evals](#skill-evals)
+8. [Skill evals](#skill-evals) (the eval loop is off by default; how to turn it on and off)
 9. [CI gate](#ci-gate)
 10. [Exit codes and JSON output](#exit-codes-and-json-output)
 11. [Limits and security notes](#limits-and-security-notes)
@@ -148,6 +148,17 @@ dev-trust help           # prints the commands, options and exit codes
 ```
 
 There is no `version` command. `dev-trust help` is the check.
+
+### 5. Update
+
+Install the new version the way you installed it, then run `on` again in each project so the user-level skills and hooks match the new binary:
+
+```bash
+go install github.com/lutian/dev-trust/cmd/dev-trust@latest   # or, in your clone: git pull && go install ./cmd/dev-trust
+dev-trust on --cwd /path/to/your/project                      # once per project that uses dev-trust
+```
+
+`on` is idempotent: it refreshes `~/.claude/skills/trust-*`, `~/.codex/skills/trust-*`, `~/.cursor/skills/trust-*` and the hooks, and keeps your own edits of a shipped skill as `SKILL.md.before-dev-trust`. `go install …@latest` can lag a few minutes behind a push while the Go module proxy refreshes; `@main` fetches the newest commit.
 
 ## Turn it on and off per project
 
@@ -505,7 +516,7 @@ skill_evals:
   - skill: skills/trim-input        # a folder with SKILL.md
     task: evals/trim-input.md       # the task the candidates do
 eval:
-  mode: on                                  # run the eval loop; default off (record only)
+  mode: on                                  # run the eval loop; default off: record only, 0 tokens
   agent: [claude, -p, --model, "{model}"]   # optional; must contain {model}
   models: [haiku, sonnet, opus]             # 3 distinct models; default: the agent's trio
   coordinator: sonnet                       # writes exams, judges; default: last model
@@ -637,27 +648,77 @@ dev-trust env down --cwd . --feature greet
 
 ## Skill evals
 
-When a run finds a bug, the lesson becomes a skill, and a skill must prove it works before the agent relies on it.
+When a run finds a bug, the lesson becomes a skill. `dev-trust eval` records it, and, when you turn the loop on, proves with three models that the skill works before the agent relies on it.
 
 ```bash
 dev-trust eval --cwd . --skill skills/trim-input --task evals/trim-input.md
 ```
 
-The eval loop costs tokens, so it is **off by default**. With `eval.mode` unset or `off`, `eval` runs no agent at all (no coordinator, exam, candidates or judge): it records the skill as `unevaluated` for its current content in `.dev-trust/evals/<skill>.json`, and `check` lets that version through with a notice:
+### The eval loop is off by default
+
+The eval loop is expensive. One eval runs a coordinator that writes an exam, **three candidates** on three models that each do the whole task in their own clone, a judge, and a revision of the skill, for **up to 3 iterations**: up to about 20 agent runs per skill, and every candidate is a full agentic session. A big skill or a big task can spend millions of tokens. So the loop only runs when you ask for it.
+
+| `eval.mode` | What `dev-trust eval` does | What `check` says about the skill |
+|-------------|----------------------------|-----------------------------------|
+| unset or `off` (default) | Runs **no agent** (no coordinator, exam, candidates or judge) and records the skill as `unevaluated` for its current content in `.dev-trust/evals/<skill>.json`. Spends 0 tokens. | Lets that version through with a `skill-unevaluated` notice. |
+| `on` | Runs the full loop below, within `eval.budget_tokens` if set. | Lets the version through once the loop passes; blocks as `skill-unproven` while it is paused or needs your decision. A version recorded `unevaluated` earlier keeps its notice until you prove it. |
+
+With the loop off, the lesson of a bug still becomes a skill right away; the skill only carries a flag saying nobody proved it yet:
 
 ```text
+trust eval: trim-input recorded as unevaluated: the eval loop is off (eval.mode in .dev-trust/trust.yaml), so no agent ran; prove it later with 'dev-trust eval --cwd . --skill skills/trim-input --task evals/trim-input.md --full'
 notice: skills/trim-input/SKILL.md:1 skill-unevaluated: this version of the skill has not been through the eval loop (eval.mode is off); prove it with 'dev-trust eval --cwd . --skill skills/trim-input --task evals/trim-input.md --full'
 ```
 
-A pass of the same content is never downgraded. To find the skills still waiting for a proof, list every `skill_evals` entry with its status (`passed`, `unevaluated`, `paused`, `needs-decision`, `stale` for a record of another version, `none`, `missing`):
+A pass of the same content is never downgraded to `unevaluated`. The agents never turn the loop on, pass `--full` or raise the budget on their own (the `trust-loop` skill forbids it): spending tokens on a proof is your decision.
 
-```bash
-dev-trust eval --cwd . --list          # add --json for dev-trust.eval-list/v1
+### Turn the eval loop on
+
+Set `mode: on` in the `eval` section of `.dev-trust/trust.yaml`, and put a spend limit next to it:
+
+```yaml
+eval:
+  mode: on
+  budget_tokens: 2000000   # optional: max tokens per skill version, resumes included; 0 or unset = no limit
 ```
 
-Prove one later with `--full`, which runs the loop whatever `eval.mode` says, or set `eval.mode: on` to run it on every `eval`. `--resume` always runs the loop.
+From then on every `dev-trust eval` runs the loop. There is no separate command: the setting lives in the project's config, so it is reviewed and committed like any other change.
 
-How the loop works:
+### Turn the eval loop off
+
+Set `mode: off`, or delete the `mode:` line (off is the default):
+
+```yaml
+eval:
+  mode: off
+```
+
+`dev-trust eval` goes back to recording skills as `unevaluated`. Records that already passed stay passed. To stop a loop that is running, press Ctrl+C: the stored record is unchanged and the same command resumes it.
+
+### Prove chosen skills later
+
+Leave the loop off and prove only the skills worth it:
+
+```bash
+dev-trust eval --cwd . --list                     # every skill_evals entry with its status
+dev-trust eval --cwd . --list --json              # the same as dev-trust.eval-list/v1
+dev-trust eval --cwd . --skill skills/trim-input --task evals/trim-input.md --full   # run the loop for this one
+```
+
+`--list` prints one line per skill, such as `trust eval: skills/trim-input unevaluated (task evals/trim-input.md)`. The statuses: `passed`, `unevaluated` (flagged, never proven), `paused`, `needs-decision`, `stale` (the record is of another version of the skill), `none` (no record), `missing` (no `SKILL.md`). `--full` runs the loop whatever `eval.mode` says and still honors `eval.budget_tokens`; `--resume` always runs the loop.
+
+### Limit what the loop spends
+
+`eval.budget_tokens` caps what one version of a skill may spend. Before each agent run the eval adds up the tokens already spent, the runs of a paused eval of the same version included; once they reach the budget, no new run starts and the eval pauses (exit 3):
+
+```text
+trust eval: paused: the token budget is spent (2004112 of 2000000 tokens); nothing is approved while it is paused; raise eval.budget_tokens in .dev-trust/trust.yaml and rerun 'dev-trust eval --cwd . --resume'
+```
+
+Runs already going finish, so the three parallel candidates may overshoot it by one batch. A resume on a spent budget pauses again without running anything, so spending more always means raising the budget yourself. A rerun after `needs_decision` starts a fresh budget.
+
+### How the loop works
+
 
 1. A coordinator writes a fresh exam for the task, with executable checks.
 2. Three candidates, one per model in `eval.models`, do the task with the skill, each in its own clone with an empty home folder.
@@ -670,6 +731,8 @@ How the loop works:
 | paused | 3 | The usage limit was hit: rerun `dev-trust eval --cwd . --resume` after it resets; the same exam continues. Or the token budget is spent: raise `eval.budget_tokens`, then `--resume`. |
 | needs_decision | 4 | It still failed after the last iteration. A person decides. |
 
+### Models per agent
+
 The models belong to the agent that runs the eval. Leave `eval.models` empty to use its trio, or list 3 of its models:
 
 | Agent | Allowed models | Default trio (the last one is the coordinator) |
@@ -680,14 +743,14 @@ The models belong to the agent that runs the eval. Leave `eval.models` empty to 
 
 A model or coordinator of another provider is refused before any agent runs. A custom `eval.agent` template has no provider: list its 3 models yourself.
 
+### Tokens and models of every run
+
 Every agent run is metered: role (dedupe, merge, exam, candidate, judge, revise), iteration, task, candidate, model, status, tokens (input, output, cache read, cache write) and cost when the agent reports it (Claude Code does; Codex and Cursor report tokens only; a custom `eval.agent` reports nothing). `eval` prints the tokens and models of every iteration and the total:
 
 ```text
 trust eval: usage iteration 1: 696 tokens in 6 calls (opus, haiku, sonnet)
 trust eval: usage total: 1276 tokens (input 1100, output 110, cache read 55, cache write 11) in 11 calls, $0.11 reported
 ```
-
-`eval.budget_tokens` caps what one version of a skill may spend. Before each agent run the eval adds up the tokens already spent, the runs of a paused eval of the same version included; once they reach the budget, no new run starts and the eval pauses (exit 3) with `paused: the token budget is spent (N of M tokens)`. Runs already going finish, so the three parallel candidates may overshoot it by one batch. A resume on a spent budget pauses again without running anything, so spending more always means raising the budget yourself. Unset or 0 means no cap. A rerun after `needs_decision` starts a fresh budget.
 
 `report.json` keeps every call under `calls` and the totals under `usage`; `EVIDENCE.md` has a "Token usage" table per iteration and per call; `eval --json` carries `usage`.
 
