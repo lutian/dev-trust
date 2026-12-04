@@ -87,3 +87,18 @@ func TestCodexRunnerRejectsIncompleteOrLimitedRuns(t *testing.T) {
 		t.Fatalf("missing binary = %#v", result)
 	}
 }
+
+func TestCodexRunnerTreatsAWarningItemAsNoToolUse(t *testing.T) {
+	// Codex reports non-fatal warnings, such as instructions above
+	// project_doc_max_bytes, as an item of type "error" and goes on.
+	stream := `{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Combined user instructions use 104240 bytes, above the 32768-byte ` + "`project_doc_max_bytes`" + ` setting."}}
+{"type":"item.completed","item":{"type":"agent_message","text":"{\"candidates\": []}"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}`
+	runner, _ := fakeCodex(t, stream, 0)
+
+	result := runner.Run(context.Background(), AgentRun{Dir: t.TempDir(), Prompt: "ROLE: judge"})
+
+	if result.Status != AgentDone || result.Output != `{"candidates": []}` {
+		t.Fatalf("result = %+v; a warning item is not tool use", result)
+	}
+}

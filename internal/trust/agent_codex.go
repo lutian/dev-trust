@@ -96,13 +96,9 @@ func (r *CodexRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 		}
 		switch event.Type {
 		case "item.started", "item.updated":
-			if event.Item.Type != "" && event.Item.Type != "agent_message" && event.Item.Type != "reasoning" {
-				usedTool = true
-			}
+			usedTool = usedTool || codexToolItem(event.Item.Type)
 		case "item.completed":
-			if event.Item.Type != "" && event.Item.Type != "agent_message" && event.Item.Type != "reasoning" {
-				usedTool = true
-			}
+			usedTool = usedTool || codexToolItem(event.Item.Type)
 			if event.Item.Type == "agent_message" {
 				output = event.Item.Text
 			}
@@ -142,6 +138,18 @@ func (r *CodexRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 		return AgentResult{Status: status, Reason: "codex printed no completed result: " + reason, Usage: usage}
 	}
 	return AgentResult{Status: AgentDone, Output: output, Usage: usage}
+}
+
+// codexToolItem reports whether a Codex item type is a tool call. Messages,
+// reasoning and "error" items are not: Codex reports non-fatal warnings
+// (such as instructions above project_doc_max_bytes) as error items and
+// goes on; a fatal error ends the turn with turn.failed or error instead.
+func codexToolItem(itemType string) bool {
+	switch itemType {
+	case "", "agent_message", "reasoning", "error":
+		return false
+	}
+	return true
 }
 
 func codexUsageLimit(reason string) bool {
