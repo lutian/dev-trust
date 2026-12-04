@@ -859,7 +859,12 @@ func checkSkillEvals(root string, cfg trust.Config, base trustBase, files []stri
 		if existed && bytes.Equal(previous, current) {
 			continue
 		}
-		if shippedSkill(path.Base(path.Dir(file)), current) {
+		name := path.Base(path.Dir(file))
+		if shippedSkill(name, current) {
+			continue
+		}
+		if shippedSkillVersions[name+" "+trust.SkillContentHash(current)] {
+			notices = append(notices, trust.Violation{Path: file, Line: 1, Rule: trust.RuleSkillOutdated, Message: fmt.Sprintf("this is an earlier version of the %s skill dev-trust ships; replace it with the current one, which 'dev-trust on --cwd %s' installs in your agent's skills folder", name, root)})
 			continue
 		}
 		dir := path.Dir(file)
@@ -1074,6 +1079,21 @@ func trustProjectRoot(candidate string) (string, error) {
 // shippedSkill reports whether content is, byte for byte, a skill dev-trust
 // embeds and installs: it comes with the binary, so it needs no eval in the
 // project. An edited copy is the project's own skill again.
+// shippedSkillVersions holds "<skill> <hash>" for every SKILL.md text
+// dev-trust has shipped (skills/shipped-versions.txt).
+var shippedSkillVersions = parseShippedSkillVersions(skills.ShippedVersions)
+
+func parseShippedSkillVersions(list string) map[string]bool {
+	versions := map[string]bool{}
+	for _, line := range strings.Split(list, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && !strings.HasPrefix(fields[0], "#") {
+			versions[fields[1]+" "+fields[0]] = true
+		}
+	}
+	return versions
+}
+
 func shippedSkill(name string, content []byte) bool {
 	shipped, err := skills.FS.ReadFile(name + "/" + trust.SkillFileName)
 	return err == nil && bytes.Equal(shipped, content)

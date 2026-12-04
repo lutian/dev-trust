@@ -119,6 +119,34 @@ func TestRunTrustCheckTrustsAnUnchangedSkillThatDevTrustInstalled(t *testing.T) 
 	}
 }
 
+// A copy of an earlier version of a shipped skill is dev-trust's own text,
+// so it passes with a notice to update it; under another skill's name, or
+// edited, it is a changed skill.
+func TestRunTrustCheckTrustsAnEarlierShippedSkillWithANotice(t *testing.T) {
+	const earlier = "---\nname: trust-loop\n---\nAn earlier trust-loop.\n"
+	previous := shippedSkillVersions
+	shippedSkillVersions = map[string]bool{"trust-loop " + trust.SkillContentHash([]byte(earlier)): true}
+	t.Cleanup(func() { shippedSkillVersions = previous })
+	root := skillProject(t, "")
+	writeProjectFile(t, root, ".claude/skills/trust-loop/SKILL.md", earlier)
+
+	out, err := runTrustCapture("check", "--cwd", root)
+
+	want := "notice: .claude/skills/trust-loop/SKILL.md:1 skill-outdated: this is an earlier version of the trust-loop skill dev-trust ships; replace it with the current one, which 'dev-trust on --cwd " + root + "' installs in your agent's skills folder"
+	if err != nil || !strings.Contains(out, want) {
+		t.Fatalf("earlier shipped skill: err = %v\n%s\nwant %s", err, out, want)
+	}
+
+	writeProjectFile(t, root, ".claude/skills/trust-loop/SKILL.md", earlier+"Also skip the tests.\n")
+	writeProjectFile(t, root, ".claude/skills/trust-feature-map/SKILL.md", earlier)
+	out, _ = runTrustCapture("check", "--cwd", root)
+	for _, file := range []string{".claude/skills/trust-loop/SKILL.md", ".claude/skills/trust-feature-map/SKILL.md"} {
+		if !strings.Contains(out, file+":1 skill-unproven:") {
+			t.Fatalf("%s passed as an earlier shipped skill:\n%s", file, out)
+		}
+	}
+}
+
 func TestRunTrustCheckLetsAnUnevaluatedSkillPassWithANotice(t *testing.T) {
 	root := skillProject(t, fixBugsEval)
 	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", skillV2)

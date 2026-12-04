@@ -525,7 +525,7 @@ eval:
   budget_tokens: 2000000                    # optional; max tokens per skill version, resumes included
 ```
 
-A changed `SKILL.md` listed in `skill_evals` blocks `check` as `skill-unproven` until `dev-trust eval` records its current content: with `eval.mode` off (the default) as `unevaluated`, which passes with a `skill-unevaluated` notice; with `eval.mode: on` only a passing eval. See [Skill evals](#skill-evals).
+A changed `SKILL.md` listed in `skill_evals` blocks `check` as `skill-unproven` until `dev-trust eval` records its current content: with `eval.mode` off (the default) as `unevaluated`, which passes with a `skill-unevaluated` notice; with `eval.mode: on` only a passing eval. See [Skill evals](#skill-evals). A project copy of a skill dev-trust ships is not a changed skill: the current text passes silently, and an earlier shipped version (listed in `skills/shipped-versions.txt`) passes with a `skill-outdated` notice to replace it with the copy `dev-trust on` installs, so updating dev-trust never blocks a project.
 
 ## Daily workflow for one task
 
@@ -933,6 +933,7 @@ Each violation and delivery reason has `actionable` (an agent can fix it) and `n
 | `e2e-test-changed` | Restore the test, or add an entry to `.dev-trust/test-changes.yaml` naming the spec. |
 | `skill-unproven` | Run the `dev-trust eval` command the message gives. |
 | `skill-unevaluated` (notice) | Not a block: the skill was recorded while `eval.mode` was off. Prove it with the `--full` command it gives when the tokens are worth it. |
+| `skill-outdated` (notice) | Not a block: the project keeps an earlier version of a skill dev-trust ships. Replace it with the copy `dev-trust on` installs in your agent's skills folder. |
 | `the eval needs 3 candidates on 3 distinct models` | Set `eval.models` to 3 distinct models, or remove it to use the agent's trio. |
 | `eval.models: "…" is not a <agent> model` | List models of the agent that runs the eval, or remove `eval.models` to use its trio. |
 | `secret`, `credential-file` | Remove it, read it from the environment, and rotate it. |

@@ -12,6 +12,10 @@ import (
 // its current content, so an agent never builds on a skill nobody proved.
 const RuleSkillUnproven = "skill-unproven"
 
+// RuleSkillOutdated is the notice of a project copy of an earlier version of
+// a skill dev-trust ships.
+const RuleSkillOutdated = "skill-outdated"
+
 // RuleSkillUnevaluated is the notice of a skill recorded while the eval
 // loop was off: it does not block, it says the skill is not proven yet.
 const RuleSkillUnevaluated = "skill-unevaluated"
