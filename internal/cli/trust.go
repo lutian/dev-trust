@@ -50,8 +50,8 @@ USAGE
               --risk <summary> [--base <branch>] [--title <title>]
               [--base-ref <ref>] [--json]
   dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file>
-                [--iterations 1-3] [--agent claude-code|cursor|codex] [--json]
-  dev-trust eval --cwd <project-root> --resume [--json]
+                [--iterations 1-3] [--agent claude-code|cursor|codex] [--full] [--json]
+  dev-trust eval --cwd <project-root> <--resume|--list> [--json]
   dev-trust ci init --cwd <project-root> [--dev-trust-repo <https-url>]
                    [--dev-trust-ref <branch-or-tag>] [--force]
   dev-trust stop-hook --agent <claude-code|codex|cursor>
@@ -195,7 +195,12 @@ COMMANDS
             evidence is complete, then runs 'gh pr create' against --base
             (default main) with --title (default the last commit subject).
             It never pushes and never merges
-  eval      Prove a skill with agents: a coordinator writes the exam for
+  eval      Off by default (eval.mode unset or off): runs no agent and
+            records the skill as unevaluated, which check lets through with
+            a skill-unevaluated notice; --full runs the loop below anyway,
+            eval.mode: on always; --list prints the eval status of every
+            skill_evals entry.
+            The loop proves a skill with agents: a coordinator writes the exam for
             --task with executable checks, a fresh exam every iteration; 3
             candidates, one per distinct model in eval.models of
             .dev-trust/trust.yaml (eval.agent is the command template, {model}
@@ -592,6 +597,9 @@ type trustCheckReport struct {
 	Schema     string            `json:"schema"`
 	Outcome    string            `json:"outcome"`
 	Violations []trust.Violation `json:"violations"`
+	// Notices never block, such as a skill recorded while the eval loop
+	// was off.
+	Notices []trust.Violation `json:"notices,omitempty"`
 }
 
 func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
@@ -621,12 +629,12 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 	if !found || !cfg.Enabled {
 		if len(meta) == 0 {
 			if opts.json {
-				return writeTrustCheckJSON(stdout, trust.OutcomeSkipped, nil)
+				return writeTrustCheckJSON(stdout, trust.OutcomeSkipped, nil, nil)
 			}
 			_, _ = io.WriteString(stdout, "trust check: skipped (trust layer disabled)\n")
 			return nil
 		}
-		return reportTrustCheck(root, base.ref, opts, stdout, meta, trust.BaselineResult{})
+		return reportTrustCheck(root, base.ref, opts, stdout, meta, nil, trust.BaselineResult{})
 	}
 	current, err := readTrustBaseline(root)
 	if err != nil {
@@ -651,7 +659,7 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 		}
 		meta = append(meta, e2eViolations...)
 	}
-	skillViolations, err := checkSkillEvals(root, cfg, base, files, opts.trackedOnly)
+	skillViolations, notices, err := checkSkillEvals(root, cfg, base, files, opts.trackedOnly)
 	if err != nil {
 		return err
 	}
@@ -693,10 +701,10 @@ func runTrustCheck(root string, opts trustOptions, stdout io.Writer) error {
 	meta = append(meta, stubViolations...)
 	meta = append(meta, cursorGuardViolations(root)...)
 	result := trust.ApplyBaseline(violations, current.WithoutRules(cfg.ModeDisabledRules()))
-	return reportTrustCheck(root, base.ref, opts, stdout, append(meta, result.Blocking...), result)
+	return reportTrustCheck(root, base.ref, opts, stdout, append(meta, result.Blocking...), notices, result)
 }
 
-func reportTrustCheck(root, baseRef string, opts trustOptions, stdout io.Writer, violations []trust.Violation, result trust.BaselineResult) error {
+func reportTrustCheck(root, baseRef string, opts trustOptions, stdout io.Writer, violations, notices []trust.Violation, result trust.BaselineResult) error {
 	var blocking, accepted []trust.Violation
 	for _, v := range violations {
 		if opts.approvedBy != "" && v.Approvable {
@@ -712,6 +720,9 @@ func reportTrustCheck(root, baseRef string, opts trustOptions, stdout io.Writer,
 	annotateTrustViolations(root, baseRef, blocking)
 	annotateTrustViolations(root, baseRef, accepted)
 	if !opts.json {
+		for _, v := range notices {
+			_, _ = fmt.Fprintf(stdout, "notice: %s:%d %s: %s\n", v.Path, v.Line, v.Rule, v.Message)
+		}
 		for _, v := range accepted {
 			location := v.Path
 			if v.Line != 0 {
@@ -721,7 +732,7 @@ func reportTrustCheck(root, baseRef string, opts trustOptions, stdout io.Writer,
 		}
 	}
 	if opts.json {
-		if err := writeTrustCheckJSON(stdout, violationsOutcome(blocking), append(accepted, blocking...)); err != nil {
+		if err := writeTrustCheckJSON(stdout, violationsOutcome(blocking), append(accepted, blocking...), notices); err != nil {
 			return err
 		}
 	} else if len(blocking) == 0 {
@@ -797,9 +808,9 @@ func loadTrustBase(root, ref string) (trustBase, error) {
 // checkSkillEvals blocks every SKILL.md that differs from the base revision
 // (or is new) without a passing eval of its current content. Committed-only
 // checks read both the skill and its record from HEAD.
-func checkSkillEvals(root string, cfg trust.Config, base trustBase, files []string, trackedOnly bool) ([]trust.Violation, error) {
+func checkSkillEvals(root string, cfg trust.Config, base trustBase, files []string, trackedOnly bool) ([]trust.Violation, []trust.Violation, error) {
 	if base.ref == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	read := func(rel string) ([]byte, bool, error) {
 		if trackedOnly {
@@ -814,7 +825,7 @@ func checkSkillEvals(root string, cfg trust.Config, base trustBase, files []stri
 		}
 		return content, true, nil
 	}
-	var violations []trust.Violation
+	var violations, notices []trust.Violation
 	for _, file := range files {
 		if !trust.IsSkillFile(file) {
 			continue
@@ -822,13 +833,13 @@ func checkSkillEvals(root string, cfg trust.Config, base trustBase, files []stri
 		current, found, err := read(file)
 		if err != nil || !found {
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			continue
 		}
 		previous, existed, err := gitShowAt(root, base.ref, file)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if existed && bytes.Equal(previous, current) {
 			continue
@@ -839,19 +850,21 @@ func checkSkillEvals(root string, cfg trust.Config, base trustBase, files []stri
 		dir := path.Dir(file)
 		var record *trust.EvalRecord
 		if content, found, err := read(trust.SkillEvalRecordRelPath(dir)); err != nil {
-			return nil, err
+			return nil, nil, err
 		} else if found {
 			parsed, err := trust.ParseEvalRecord(content)
 			if err != nil {
-				return nil, fmt.Errorf("trust check: %s is unreadable (%v); rerun 'dev-trust eval --cwd %s --skill %s --task <task-file>' to rewrite it", trust.SkillEvalRecordRelPath(dir), err, root, dir)
+				return nil, nil, fmt.Errorf("trust check: %s is unreadable (%v); rerun 'dev-trust eval --cwd %s --skill %s --task <task-file>' to rewrite it", trust.SkillEvalRecordRelPath(dir), err, root, dir)
 			}
 			record = &parsed
 		}
 		if v, blocked := trust.CheckSkillEval(root, cfg, dir, current, record); blocked {
 			violations = append(violations, v)
+		} else if v.Rule != "" {
+			notices = append(notices, v)
 		}
 	}
-	return violations, nil
+	return violations, notices, nil
 }
 
 // checkE2EChanges compares the E2E tests the base revision declares with the
@@ -985,11 +998,11 @@ func baselineTotal(b trust.Baseline) int {
 	return total
 }
 
-func writeTrustCheckJSON(stdout io.Writer, outcome string, violations []trust.Violation) error {
+func writeTrustCheckJSON(stdout io.Writer, outcome string, violations, notices []trust.Violation) error {
 	if violations == nil {
 		violations = []trust.Violation{}
 	}
-	encoded, err := json.Marshal(trustCheckReport{Schema: "dev-trust.check/v1", Outcome: outcome, Violations: violations})
+	encoded, err := json.Marshal(trustCheckReport{Schema: "dev-trust.check/v1", Outcome: outcome, Violations: violations, Notices: notices})
 	if err != nil {
 		return err
 	}

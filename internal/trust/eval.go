@@ -27,6 +27,9 @@ const (
 	EvalNeedsDecision EvalStatus = "needs-decision"
 	// EvalPaused means a usage limit stopped the eval; rerun it after reset.
 	EvalPaused EvalStatus = "paused"
+	// EvalUnevaluated means the eval loop is off: the skill was recorded
+	// without any agent run, to be proven later with --full.
+	EvalUnevaluated EvalStatus = "unevaluated"
 )
 
 // EvalRecordsRelPath is where eval records live, committed with the project

@@ -505,6 +505,7 @@ skill_evals:
   - skill: skills/trim-input        # a folder with SKILL.md
     task: evals/trim-input.md       # the task the candidates do
 eval:
+  mode: on                                  # run the eval loop; default off (record only)
   agent: [claude, -p, --model, "{model}"]   # optional; must contain {model}
   models: [haiku, sonnet, opus]             # 3 distinct models; default: the agent's trio
   coordinator: sonnet                       # writes exams, judges; default: last model
@@ -512,7 +513,7 @@ eval:
   budget_tokens: 2000000                    # optional; max tokens per skill version, resumes included
 ```
 
-A changed `SKILL.md` listed in `skill_evals` blocks `check` as `skill-unproven` until its current content passes an eval. See [Skill evals](#skill-evals).
+A changed `SKILL.md` listed in `skill_evals` blocks `check` as `skill-unproven` until `dev-trust eval` records its current content: with `eval.mode` off (the default) as `unevaluated`, which passes with a `skill-unevaluated` notice; with `eval.mode: on` only a passing eval. See [Skill evals](#skill-evals).
 
 ## Daily workflow for one task
 
@@ -642,7 +643,21 @@ When a run finds a bug, the lesson becomes a skill, and a skill must prove it wo
 dev-trust eval --cwd . --skill skills/trim-input --task evals/trim-input.md
 ```
 
-How it works:
+The eval loop costs tokens, so it is **off by default**. With `eval.mode` unset or `off`, `eval` runs no agent at all (no coordinator, exam, candidates or judge): it records the skill as `unevaluated` for its current content in `.dev-trust/evals/<skill>.json`, and `check` lets that version through with a notice:
+
+```text
+notice: skills/trim-input/SKILL.md:1 skill-unevaluated: this version of the skill has not been through the eval loop (eval.mode is off); prove it with 'dev-trust eval --cwd . --skill skills/trim-input --task evals/trim-input.md --full'
+```
+
+A pass of the same content is never downgraded. To find the skills still waiting for a proof, list every `skill_evals` entry with its status (`passed`, `unevaluated`, `paused`, `needs-decision`, `stale` for a record of another version, `none`, `missing`):
+
+```bash
+dev-trust eval --cwd . --list          # add --json for dev-trust.eval-list/v1
+```
+
+Prove one later with `--full`, which runs the loop whatever `eval.mode` says, or set `eval.mode: on` to run it on every `eval`. `--resume` always runs the loop.
+
+How the loop works:
 
 1. A coordinator writes a fresh exam for the task, with executable checks.
 2. Three candidates, one per model in `eval.models`, do the task with the skill, each in its own clone with an empty home folder.
@@ -781,6 +796,7 @@ Each violation and delivery reason has `actionable` (an agent can fix it) and `n
 | `guardrails-weakened`, `baseline-growth` | Undo the change that weakened the guard, or get an approving review in CI if it is approvable. |
 | `e2e-test-changed` | Restore the test, or add an entry to `.dev-trust/test-changes.yaml` naming the spec. |
 | `skill-unproven` | Run the `dev-trust eval` command the message gives. |
+| `skill-unevaluated` (notice) | Not a block: the skill was recorded while `eval.mode` was off. Prove it with the `--full` command it gives when the tokens are worth it. |
 | `the eval needs 3 candidates on 3 distinct models` | Set `eval.models` to 3 distinct models, or remove it to use the agent's trio. |
 | `eval.models: "…" is not a <agent> model` | List models of the agent that runs the eval, or remove `eval.models` to use its trio. |
 | `secret`, `credential-file` | Remove it, read it from the environment, and rotate it. |

@@ -2,13 +2,19 @@ package trust
 
 import (
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
 // RuleSkillUnproven blocks a changed SKILL.md that has no passing eval of
 // its current content, so an agent never builds on a skill nobody proved.
 const RuleSkillUnproven = "skill-unproven"
+
+// RuleSkillUnevaluated is the notice of a skill recorded while the eval
+// loop was off: it does not block, it says the skill is not proven yet.
+const RuleSkillUnevaluated = "skill-unevaluated"
 
 // SkillEval names the task the candidates of a skill's eval do.
 type SkillEval struct {
@@ -68,6 +74,8 @@ func SkillEvalRecordRelPath(dir string) string {
 
 // CheckSkillEval returns the violation of a changed skill: dir is its folder,
 // content its current SKILL.md and record the stored eval (nil if none).
+// A skill recorded as unevaluated for its current content is not blocked:
+// the returned violation is then a notice (blocked is false, Rule set).
 func CheckSkillEval(root string, cfg Config, dir string, content []byte, record *EvalRecord) (Violation, bool) {
 	file := path.Join(dir, SkillFileName)
 	entry, found := cfg.SkillEvalFor(dir)
@@ -82,6 +90,9 @@ func CheckSkillEval(root string, cfg Config, dir string, content []byte, record 
 		message = fmt.Sprintf("the skill changed and has no passing eval of this version; run %s and commit %s", rerun, SkillEvalRecordRelPath(dir))
 	case record.Status == EvalPassed:
 		return Violation{}, false
+	case record.Status == EvalUnevaluated:
+		full := strings.TrimSuffix(rerun, "'") + " --full'"
+		return Violation{Path: file, Line: 1, Rule: RuleSkillUnevaluated, Message: fmt.Sprintf("this version of the skill has not been through the eval loop (eval.mode is off); prove it with %s", full)}, false
 	case record.Status == EvalNeedsDecision && record.MergedInto != "":
 		message = fmt.Sprintf("needs your decision: it does the same job as %s, and their merge still failed after %d iterations; change the skills or the task and rerun %s", record.MergedInto, record.Iterations, rerun)
 		outcome = OutcomeNeedsDecision
@@ -98,4 +109,53 @@ func CheckSkillEval(root string, cfg Config, dir string, content []byte, record 
 		message = fmt.Sprintf("the eval record has an unknown status %q; rerun %s", strings.TrimSpace(string(record.Status)), rerun)
 	}
 	return Violation{Path: file, Line: 1, Rule: RuleSkillUnproven, Message: message, Outcome: outcome}, true
+}
+
+// RecordUnevaluated records the current SKILL.md in dir as unevaluated,
+// with no agent run. A pass of the same content is kept: it reports false.
+func RecordUnevaluated(recordDir, dir string) (bool, error) {
+	content, err := os.ReadFile(filepath.Join(dir, SkillFileName))
+	if err != nil {
+		return false, fmt.Errorf("read the skill: %w", err)
+	}
+	name, hash := filepath.Base(dir), SkillContentHash(content)
+	if previous, found, err := ReadEvalRecord(recordDir, name); err == nil && found && previous.ContentHash == hash && previous.Status == EvalPassed {
+		return false, nil
+	}
+	return true, writeEvalRecord(recordDir, EvalRecord{Skill: name, ContentHash: hash, Status: EvalUnevaluated})
+}
+
+// SkillEvalStatus is the eval status of one skill_evals entry.
+type SkillEvalStatus struct {
+	Skill  string `json:"skill"`
+	Task   string `json:"task"`
+	Status string `json:"status"`
+}
+
+// ListSkillEvals returns the eval status of every skill_evals entry: the
+// record's status for the current SKILL.md, "stale" for a record of
+// another version, "none" without a record, "missing" without a SKILL.md.
+func ListSkillEvals(root string, cfg Config) ([]SkillEvalStatus, error) {
+	list := []SkillEvalStatus{}
+	for _, e := range cfg.SkillEvals {
+		entry := SkillEvalStatus{Skill: path.Clean(e.Skill), Task: e.Task, Status: "none"}
+		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(entry.Skill), SkillFileName))
+		if err != nil {
+			entry.Status = "missing"
+			list = append(list, entry)
+			continue
+		}
+		record, found, err := ReadEvalRecord(filepath.Join(root, filepath.FromSlash(EvalRecordsRelPath)), path.Base(entry.Skill))
+		switch {
+		case err != nil:
+			return nil, err
+		case !found:
+		case record.ContentHash != SkillContentHash(content):
+			entry.Status = "stale"
+		default:
+			entry.Status = string(record.Status)
+		}
+		list = append(list, entry)
+	}
+	return list, nil
 }

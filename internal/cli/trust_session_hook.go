@@ -15,7 +15,7 @@ const trustSessionContext = `This project has dev-trust enabled (root %[1]s). Do
 1. 'dev-trust check --cwd %[1]s': fix every line it prints.
 2. 'dev-trust run --cwd %[1]s --feature <name> --changed': prove the change. A playwright or android driver leaves a video and a screenshot of the real application screen; a page drawn for the test is not the flow and a text log is not evidence. Pick controls from the feature map; if it is missing, create it from the code (the check fails until it exists).
 3. 'dev-trust evidence --cwd %[1]s --feature <name> --spec <spec-file> --risk "<summary>"' for that run, then report the result.
-4. A bug you had to fix becomes a skill, proven with 'dev-trust eval --cwd %[1]s --skill <skill-folder> --task <task-file>'. Inside Cursor that exam runs cursor-agent.
+4. A bug you had to fix becomes a skill, recorded with 'dev-trust eval --cwd %[1]s --skill <skill-folder> --task <task-file>' (unevaluated while eval.mode is off; the proof loop runs only with eval.mode: on). Inside Cursor that exam runs cursor-agent.
 `
 
 func runTrustSessionHook(args []string, stdin io.Reader, stdout io.Writer) error {

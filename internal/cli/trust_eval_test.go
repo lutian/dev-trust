@@ -72,7 +72,7 @@ func useAgents(t *testing.T, a *cliAgents) {
 	t.Cleanup(func() { trustAgents = previous })
 }
 
-const cliEvalModels = "eval:\n  models: [m-one, m-two, m-three]\n"
+const cliEvalModels = "eval:\n  mode: on\n  models: [m-one, m-two, m-three]\n"
 
 func evalProject(t *testing.T) string {
 	t.Helper()
@@ -153,7 +153,7 @@ func TestRunTrustEvalWithCodexRunnerWritesPassingRecord(t *testing.T) {
 		t.Skip("fake codex uses a shell script")
 	}
 	root := newTrustGitRoot(t)
-	enableTrust(t, root, "version: 1\nenabled: true\n")
+	enableTrust(t, root, "version: 1\nenabled: true\neval:\n  mode: on\n")
 	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", "---\nname: fix-bugs\n---\nWrite the test first.\n")
 	writeProjectFile(t, root, "evals/fix-bugs.md", "Fix the off-by-one.\n")
 	commitAll(t, root, "skill")
@@ -192,7 +192,7 @@ printf '%s\n' '{"type":"turn.completed"}'
 
 func TestRunTrustEvalRefusesAModelOfAnotherProvider(t *testing.T) {
 	root := newTrustGitRoot(t)
-	enableTrust(t, root, "version: 1\nenabled: true\neval:\n  models: [haiku, sonnet, gpt-6.2-sol]\n")
+	enableTrust(t, root, "version: 1\nenabled: true\neval:\n  mode: on\n  models: [haiku, sonnet, gpt-6.2-sol]\n")
 	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", "---\nname: fix-bugs\n---\nWrite the test first.\n")
 	writeProjectFile(t, root, "evals/fix-bugs.md", "Fix the off-by-one.\n")
 	commitAll(t, root, "skill")
@@ -451,5 +451,92 @@ func TestRunTrustEvalResumeKeepsCountingTheSpentBudget(t *testing.T) {
 
 	if ExitCode(err) != ExitNeedsDecision || !strings.Contains(out, "trust eval: usage total: 1972 tokens") || !strings.Contains(out, "in 17 calls") {
 		t.Fatalf("err = %v, output %s", err, out)
+	}
+}
+
+// loopOffProject has skill_evals and models but no eval.mode: the loop is off.
+func loopOffProject(t *testing.T) string {
+	t.Helper()
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\nskill_evals:\n  - skill: skills/fix-bugs\n    task: evals/fix-bugs.md\neval:\n  models: [m-one, m-two, m-three]\n")
+	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", "---\nname: fix-bugs\n---\nWrite the test first.\n")
+	writeProjectFile(t, root, "evals/fix-bugs.md", "Fix the off-by-one.\n")
+	commitAll(t, root, "skill")
+	return root
+}
+
+func TestRunTrustEvalWithTheLoopOffRecordsTheSkillUnevaluated(t *testing.T) {
+	root := loopOffProject(t)
+	agents := &cliAgents{judgePass: true}
+	useAgents(t, agents)
+
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md")
+
+	want := "trust eval: fix-bugs recorded as unevaluated: the eval loop is off (eval.mode in .dev-trust/trust.yaml), so no agent ran; prove it later with 'dev-trust eval --cwd " + root + " --skill skills/fix-bugs --task evals/fix-bugs.md --full'"
+	if err != nil || !strings.Contains(out, want) {
+		t.Fatalf("err = %v, output %s\nwant %s", err, out, want)
+	}
+	if len(agents.runs) != 0 {
+		t.Fatalf("the loop is off but %d agents ran", len(agents.runs))
+	}
+	record, found, _ := trust.ReadEvalRecord(filepath.Join(root, trust.EvalRecordsRelPath), "fix-bugs")
+	if !found || record.Status != trust.EvalUnevaluated || record.ContentHash != trust.SkillContentHash([]byte("---\nname: fix-bugs\n---\nWrite the test first.\n")) {
+		t.Fatalf("record = %+v", record)
+	}
+
+	out, err = runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--json")
+	var result trustEvalResult
+	if jsonErr := json.Unmarshal([]byte(out), &result); err != nil || jsonErr != nil || result.Status != "unevaluated" || result.Outcome != "passed" {
+		t.Fatalf("err = %v, json = %s", err, out)
+	}
+}
+
+func TestRunTrustEvalFullRunsTheLoopWhileItIsOff(t *testing.T) {
+	root := loopOffProject(t)
+	agents := &cliAgents{judgePass: true}
+	useAgents(t, agents)
+
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--full")
+
+	if err != nil || !strings.Contains(out, "trust eval: fix-bugs passed in 1 iteration (3 candidates)") || len(agents.runs) == 0 {
+		t.Fatalf("err = %v, %d runs, output %s", err, len(agents.runs), out)
+	}
+	record, _, _ := trust.ReadEvalRecord(filepath.Join(root, trust.EvalRecordsRelPath), "fix-bugs")
+	if record.Status != trust.EvalPassed {
+		t.Fatalf("record = %+v", record)
+	}
+
+	// The loop off never downgrades the pass of the same version.
+	out, err = runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md")
+	record, _, _ = trust.ReadEvalRecord(filepath.Join(root, trust.EvalRecordsRelPath), "fix-bugs")
+	if err != nil || record.Status != trust.EvalPassed || !strings.Contains(out, "trust eval: fix-bugs already passed the eval loop in this version; nothing to record") {
+		t.Fatalf("err = %v, record = %+v, output %s", err, record, out)
+	}
+}
+
+func TestRunTrustEvalListShowsTheEvalStatusOfEverySkill(t *testing.T) {
+	root := loopOffProject(t)
+	useAgents(t, &cliAgents{})
+	writeProjectFile(t, root, trust.ConfigRelPath, "version: 1\nenabled: true\nskill_evals:\n  - skill: skills/fix-bugs\n    task: evals/fix-bugs.md\n  - skill: skills/trim\n    task: evals/trim.md\n")
+	writeProjectFile(t, root, "skills/trim/SKILL.md", "---\nname: trim\n---\nTrim.\n")
+	if _, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md"); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runTrustCapture("eval", "--cwd", root, "--list")
+
+	if err != nil || !strings.Contains(out, "trust eval: skills/fix-bugs unevaluated (task evals/fix-bugs.md)") || !strings.Contains(out, "trust eval: skills/trim none (task evals/trim.md)") {
+		t.Fatalf("err = %v, output %s", err, out)
+	}
+	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", "---\nname: fix-bugs\n---\nChanged.\n")
+	out, _ = runTrustCapture("eval", "--cwd", root, "--list", "--json")
+	var list struct {
+		Schema string `json:"schema"`
+		Skills []struct {
+			Skill, Task, Status string
+		} `json:"skills"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil || list.Schema != "dev-trust.eval-list/v1" || len(list.Skills) != 2 || list.Skills[0].Status != "stale" || list.Skills[1].Status != "none" {
+		t.Fatalf("list = %+v, err = %v, out %s", list, err, out)
 	}
 }

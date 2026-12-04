@@ -29,6 +29,9 @@ type EvalSettings struct {
 	// a run that exited nonzero, mean the account's usage ran out: the eval
 	// pauses instead of failing. Claude Code's own messages always match.
 	LimitPatterns []string `yaml:"limit_patterns,omitempty"`
+	// Mode is "on" to run the eval loop; "off" or empty (the default)
+	// records a skill as unevaluated without any agent run.
+	Mode string `yaml:"mode,omitempty"`
 	// BudgetTokens caps the tokens one skill version may spend in an eval,
 	// resumes included; 0 means no cap.
 	BudgetTokens int64 `yaml:"budget_tokens,omitempty"`
@@ -53,11 +56,17 @@ func (s EvalSettings) validate() error {
 	if _, err := compileLimitPatterns(s.LimitPatterns); err != nil {
 		return err
 	}
+	if s.Mode != "" && s.Mode != "on" && s.Mode != "off" {
+		return fmt.Errorf("eval.mode must be on or off, got %q", s.Mode)
+	}
 	if s.BudgetTokens < 0 {
 		return fmt.Errorf("eval.budget_tokens must be 0 (no cap) or a positive number of tokens, got %d", s.BudgetTokens)
 	}
 	return nil
 }
+
+// LoopOn reports whether eval.mode turns the eval loop on.
+func (s EvalSettings) LoopOn() bool { return s.Mode == "on" }
 
 // RequireModels refuses an eval that would not run MaxEvalAgents candidates
 // on distinct models.

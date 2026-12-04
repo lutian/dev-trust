@@ -77,7 +77,7 @@ func scoredEvalProject(t *testing.T, models string) fakeAgent {
 	}
 	ctl := t.TempDir()
 	root := newTrustGitRoot(t)
-	enableTrust(t, root, "version: 1\nenabled: true\nskill_evals:\n  - skill: skills/fix-bugs\n    task: evals/fix-bugs.md\neval:\n  agent: ["+strconv.Quote(script)+", \"--model\", \"{model}\", \"--ctl\", "+strconv.Quote(ctl)+"]\n  models: "+models+"\n")
+	enableTrust(t, root, "version: 1\nenabled: true\nskill_evals:\n  - skill: skills/fix-bugs\n    task: evals/fix-bugs.md\neval:\n  mode: on\n  agent: ["+strconv.Quote(script)+", \"--model\", \"{model}\", \"--ctl\", "+strconv.Quote(ctl)+"]\n  models: "+models+"\n")
 	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", "---\nname: fix-bugs\n---\nWrite the test first.\n")
 	writeProjectFile(t, root, "evals/fix-bugs.md", "Write done.txt with the skill text.\n")
 	commitAll(t, root, "skill")
@@ -137,7 +137,7 @@ func TestRunTrustEvalRefusesFewerThanThreeDistinctModels(t *testing.T) {
 	root := evalProject(t)
 	enableTrust(t, root, "version: 1\nenabled: true\n")
 	useAgents(t, &cliAgents{judgePass: true})
-	if _, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md"); err == nil || !strings.Contains(err.Error(), "eval.models") {
+	if _, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--full"); err == nil || !strings.Contains(err.Error(), "eval.models") {
 		t.Fatalf("no eval section: err = %v", err)
 	}
 }

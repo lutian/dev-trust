@@ -118,3 +118,26 @@ func TestRunTrustCheckTrustsAnUnchangedSkillThatDevTrustInstalled(t *testing.T) 
 		t.Fatalf("edited copy of a shipped skill: output %s", out)
 	}
 }
+
+func TestRunTrustCheckLetsAnUnevaluatedSkillPassWithANotice(t *testing.T) {
+	root := skillProject(t, fixBugsEval)
+	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", skillV2)
+	writeEvalRecord(t, root, trust.EvalUnevaluated, skillV2)
+
+	out, err := runTrustCapture("check", "--cwd", root)
+
+	want := "notice: skills/fix-bugs/SKILL.md:1 skill-unevaluated: this version of the skill has not been through the eval loop (eval.mode is off); prove it with 'dev-trust eval --cwd " + root + " --skill skills/fix-bugs --task evals/fix-bugs.md --full'"
+	if err != nil || !strings.Contains(out, want) || !strings.Contains(out, "trust check: 0 guardrail violations") {
+		t.Fatalf("err = %v, output %s\nwant %s", err, out, want)
+	}
+	out, err = runTrustCapture("check", "--cwd", root, "--json")
+	if err != nil || !strings.Contains(out, `"notices":[{"path":"skills/fix-bugs/SKILL.md","line":1,"rule":"skill-unevaluated"`) || !strings.Contains(out, `"outcome":"passed"`) {
+		t.Fatalf("err = %v, json %s", err, out)
+	}
+
+	// An unevaluated record of another version still blocks.
+	writeEvalRecord(t, root, trust.EvalUnevaluated, skillV1)
+	if out, err := runTrustCapture("check", "--cwd", root); err == nil || !strings.Contains(out, "skill-unproven: the skill changed and has no passing eval of this version") {
+		t.Fatalf("stale unevaluated: err = %v, output %s", err, out)
+	}
+}

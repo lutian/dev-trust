@@ -16,7 +16,7 @@ import (
 	"github.com/lutian/dev-trust/internal/trust"
 )
 
-const trustEvalUsage = "usage: dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> [--iterations 1-3] [--agent claude-code|cursor|codex] [--json] | dev-trust eval --cwd <project-root> --resume [--json]; models: eval.models or the agent's trio"
+const trustEvalUsage = "usage: dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> [--iterations 1-3] [--agent claude-code|cursor|codex] [--full] [--json] | dev-trust eval --cwd <project-root> <--resume|--list> [--json]; the loop runs with eval.mode: on or --full"
 
 const trustEvalSchema = "dev-trust.eval-result/v1"
 
@@ -50,6 +50,9 @@ type trustEvalOptions struct {
 	cwd, skill, task, agent string
 	iterations              int
 	json, resume            bool
+	// full runs the eval loop whatever eval.mode says; list prints the
+	// eval status of every skill_evals entry.
+	full, list bool
 	// models are the candidates' models, read from the configuration.
 	models []string
 }
@@ -115,6 +118,16 @@ func parseTrustEvalOptions(args []string) (trustEvalOptions, bool) {
 			i--
 			continue
 		}
+		if args[i] == "--full" && !opts.full {
+			opts.full = true
+			i--
+			continue
+		}
+		if args[i] == "--list" && !opts.list {
+			opts.list = true
+			i--
+			continue
+		}
 		if i+1 >= len(args) {
 			return opts, false
 		}
@@ -141,8 +154,11 @@ func parseTrustEvalOptions(args []string) (trustEvalOptions, bool) {
 			return opts, false
 		}
 	}
+	if opts.list {
+		return opts, strings.TrimSpace(opts.cwd) != "" && opts.skill == "" && opts.task == "" && !opts.resume && !opts.full && opts.agent == ""
+	}
 	if opts.resume {
-		return opts, strings.TrimSpace(opts.cwd) != "" && opts.skill == "" && opts.task == ""
+		return opts, strings.TrimSpace(opts.cwd) != "" && opts.skill == "" && opts.task == "" && !opts.full
 	}
 	return opts, strings.TrimSpace(opts.cwd) != "" && strings.TrimSpace(opts.skill) != "" && strings.TrimSpace(opts.task) != ""
 }
@@ -167,6 +183,9 @@ func runTrustEval(args []string, stdout io.Writer) error {
 	opts, ok := parseTrustEvalOptions(args[1:])
 	if !ok {
 		return usageError(trustEvalUsage, args)
+	}
+	if opts.list {
+		return listTrustEvals(opts, stdout)
 	}
 	if !opts.json {
 		_, err := evalTrustSkill(&opts, stdout)
@@ -219,6 +238,22 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 	cfg, _, err := trust.Load(root)
 	if err != nil {
 		return trust.EvalReport{}, err
+	}
+	if !cfg.Eval.LoopOn() && !opts.full && !opts.resume {
+		name := filepath.Base(inRoot(opts.skill))
+		wrote, err := trust.RecordUnevaluated(filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), inRoot(opts.skill))
+		if err != nil {
+			return trust.EvalReport{}, fmt.Errorf("trust eval: %w; rerun %s", err, rerun)
+		}
+		if err := keepTrustEvalResume(root, *opts, false); err != nil {
+			return trust.EvalReport{}, err
+		}
+		if !wrote {
+			_, _ = fmt.Fprintf(stdout, "trust eval: %s already passed the eval loop in this version; nothing to record\n", name)
+			return trust.EvalReport{Status: trust.EvalPassed}, nil
+		}
+		_, _ = fmt.Fprintf(stdout, "trust eval: %s recorded as unevaluated: the eval loop is off (eval.mode in %s), so no agent ran; prove it later with %s\n", name, trust.ConfigRelPath, trustEvalFullCommand(rerun))
+		return trust.EvalReport{Status: trust.EvalUnevaluated}, nil
 	}
 	skillTasks := map[string]string{}
 	for _, e := range cfg.SkillEvals {
@@ -299,6 +334,45 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 		_, _ = fmt.Fprintf(stdout, "%s\n", report.Detail)
 		return report, withOutcome(trust.OutcomeNeedsDecision, fmt.Errorf("trust eval: %s needs your decision: it still failed after %s; change the skill or the task and rerun %s", name, plural(report.Iterations, "iteration"), rerun))
 	}
+}
+
+// trustEvalFullCommand is the rerun command with --full.
+func trustEvalFullCommand(rerun string) string {
+	if command, quoted := strings.CutSuffix(rerun, "'"); quoted && strings.HasPrefix(rerun, "'dev-trust") {
+		return command + " --full'"
+	}
+	return rerun + " --full"
+}
+
+const trustEvalListSchema = "dev-trust.eval-list/v1"
+
+// listTrustEvals prints the eval status of every skill_evals entry.
+func listTrustEvals(opts trustEvalOptions, stdout io.Writer) error {
+	root, err := trustProjectRoot(opts.cwd)
+	if err != nil {
+		return err
+	}
+	cfg, _, err := trust.Load(root)
+	if err != nil {
+		return err
+	}
+	list, err := trust.ListSkillEvals(root, cfg)
+	if err != nil {
+		return fmt.Errorf("trust eval: %w", err)
+	}
+	if opts.json {
+		return writeTrustJSON(stdout, struct {
+			Schema string                  `json:"schema"`
+			Skills []trust.SkillEvalStatus `json:"skills"`
+		}{trustEvalListSchema, list})
+	}
+	if len(list) == 0 {
+		_, _ = fmt.Fprintf(stdout, "trust eval: no skill_evals in %s\n", trust.ConfigRelPath)
+	}
+	for _, s := range list {
+		_, _ = fmt.Fprintf(stdout, "trust eval: %s %s (task %s)\n", s.Skill, s.Status, s.Task)
+	}
+	return nil
 }
 
 // printTrustEvalUsage prints the tokens of every iteration (0 is the
