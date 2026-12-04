@@ -208,7 +208,9 @@ COMMANDS
             skill, for up to 3 iterations (--iterations). Passes only when all
             3 candidates score 10/10; a passing revision is written back to
             SKILL.md. Scores, checks and transcripts with their SHA-256 go to
-            .dev-trust/evals/<skill>/report.json and EVIDENCE.md.
+            .dev-trust/evals/<skill>/report.json and EVIDENCE.md, with the
+            role, model and tokens of every agent run and the totals per
+            iteration, also printed at the end.
             Runs claude headless by default (--agent claude-code).
             Inside Cursor or with --agent cursor, the exam runs cursor-agent;
             inside Codex or with --agent codex, it runs codex exec.

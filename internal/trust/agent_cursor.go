@@ -61,6 +61,12 @@ func (r *CursorRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 	var reply struct {
 		IsError bool   `json:"is_error"`
 		Result  string `json:"result"`
+		Usage   *struct {
+			Input      int64 `json:"inputTokens"`
+			Output     int64 `json:"outputTokens"`
+			CacheRead  int64 `json:"cacheReadTokens"`
+			CacheWrite int64 `json:"cacheWriteTokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &reply); err != nil {
 		reason := firstLine(stderr.String())
@@ -75,6 +81,12 @@ func (r *CursorRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 		}
 		return AgentResult{Status: AgentFailed, Reason: "cursor-agent printed no result: " + reason}
 	}
+	usage := func() *TokenUsage {
+		if reply.Usage == nil {
+			return nil
+		}
+		return &TokenUsage{Input: reply.Usage.Input, Output: reply.Usage.Output, CacheRead: reply.Usage.CacheRead, CacheWrite: reply.Usage.CacheWrite}
+	}
 	if reply.IsError || runErr != nil {
 		reason := strings.TrimSpace(reply.Result)
 		if reason == "" && runErr != nil {
@@ -84,7 +96,7 @@ func (r *CursorRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 		if usageLimitPattern.MatchString(reason) {
 			status = AgentLimited
 		}
-		return AgentResult{Status: status, Reason: reason}
+		return AgentResult{Status: status, Reason: reason, Usage: usage()}
 	}
-	return AgentResult{Status: AgentDone, Output: reply.Result}
+	return AgentResult{Status: AgentDone, Output: reply.Result, Usage: usage()}
 }

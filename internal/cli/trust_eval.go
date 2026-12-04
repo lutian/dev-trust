@@ -39,6 +39,8 @@ type trustEvalResult struct {
 	Models   []string             `json:"models,omitempty"`
 	Report   string               `json:"report,omitempty"`
 	Evidence []trust.EvalEvidence `json:"evidence,omitempty"`
+	// Usage is what the eval's agent runs spent, per iteration and overall.
+	Usage *trust.EvalUsage `json:"usage,omitempty"`
 }
 
 // trustAgents runs the eval's headless agents; tests replace it.
@@ -174,6 +176,9 @@ func runTrustEval(args []string, stdout io.Writer) error {
 	result := trustEvalResult{Schema: trustEvalSchema, Outcome: errorOutcome(err), Skill: filepath.Base(filepath.Clean(opts.skill)), Status: string(report.Status),
 		Iterations: report.Iterations, Candidates: len(opts.models), Revised: report.Revised, MergedInto: report.MergedInto, MergeReason: report.MergeReason, RenamedFrom: report.RenamedFrom, Detail: report.Detail,
 		Models: opts.models, Report: report.Report, Evidence: report.Evidence}
+	if report.Usage.Calls > 0 {
+		result.Usage = &report.Usage
+	}
 	if err != nil {
 		result.Error = err.Error()
 	}
@@ -247,8 +252,9 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 		Root: root, Skill: inRoot(opts.skill), Task: inRoot(opts.task),
 		Candidates: candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: settings.CoordinatorModel(), Models: opts.models, SkillTasks: skillTasks,
 	}, runner)
+	printTrustEvalUsage(stdout, report.Usage)
 	if err != nil {
-		return trust.EvalReport{}, fmt.Errorf("trust eval: %w; rerun %s", err, rerun)
+		return report, fmt.Errorf("trust eval: %w; rerun %s", err, rerun)
 	}
 	if err := keepTrustEvalResume(root, *opts, report.Status == trust.EvalPaused); err != nil {
 		return report, err
@@ -290,6 +296,30 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 		_, _ = fmt.Fprintf(stdout, "%s\n", report.Detail)
 		return report, withOutcome(trust.OutcomeNeedsDecision, fmt.Errorf("trust eval: %s needs your decision: it still failed after %s; change the skill or the task and rerun %s", name, plural(report.Iterations, "iteration"), rerun))
 	}
+}
+
+// printTrustEvalUsage prints the tokens of every iteration (0 is the
+// setup) and the total.
+func printTrustEvalUsage(stdout io.Writer, usage trust.EvalUsage) {
+	if usage.Calls == 0 {
+		return
+	}
+	for _, it := range usage.Iterations {
+		label := fmt.Sprintf("iteration %d", it.Iteration)
+		if it.Iteration == 0 {
+			label = "setup"
+		}
+		_, _ = fmt.Fprintf(stdout, "trust eval: usage %s: %d tokens in %s (%s)\n", label, it.TotalTokens, plural(it.Calls, "call"), strings.Join(it.Models, ", "))
+	}
+	t := usage.Tokens
+	line := fmt.Sprintf("trust eval: usage total: %d tokens (input %d, output %d, cache read %d, cache write %d) in %s", usage.TotalTokens, t.Input, t.Output, t.CacheRead, t.CacheWrite, plural(usage.Calls, "call"))
+	if usage.CostUSD > 0 {
+		line += fmt.Sprintf(", $%.2f reported", usage.CostUSD)
+	}
+	if usage.UnreportedCalls > 0 {
+		line += fmt.Sprintf("; %s reported no usage", plural(usage.UnreportedCalls, "call"))
+	}
+	_, _ = fmt.Fprintln(stdout, line)
 }
 
 // trustEvalProvider is the provider whose models a built-in runner runs;

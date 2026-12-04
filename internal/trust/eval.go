@@ -92,6 +92,10 @@ type EvalReport struct {
 	// Report the project-relative eval report holding it (scored evals).
 	Evidence []EvalEvidence
 	Report   string
+	// Calls are every agent run of the eval and Usage what they spent,
+	// whatever the outcome.
+	Calls []EvalCall
+	Usage EvalUsage
 }
 
 // EvalRecord is the stored outcome for a skill; ContentHash ties a pass to
@@ -224,6 +228,15 @@ type evalVerdict struct {
 // in their own worktrees, has a judge score them, and revises the skill
 // until it passes or the iterations run out.
 func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalReport, error) {
+	meter := newEvalMeter(agents)
+	report, err := runEval(ctx, req, meter)
+	report.Calls = meter.snapshot()
+	report.Usage = SummarizeEvalCalls(report.Calls)
+	return report, err
+}
+
+func runEval(ctx context.Context, req EvalRequest, meter *evalMeter) (EvalReport, error) {
+	var agents AgentRunner = meter
 	scored := len(req.Models) > 0
 	if scored {
 		if err := (EvalSettings{Models: req.Models}).RequireModels(); err != nil {
@@ -301,7 +314,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		// the dedupe or the merge starts over.
 		if scored && iteration >= 1 {
 			paused.Models, paused.Exams, paused.ExamHashes, paused.Evidence = req.Models, sc.exams, sc.hashes, sc.evidence
-			if err := writeEvalEvidence(req, name, EvalPaused, iteration, sc.evidence); err != nil {
+			if err := writeEvalEvidence(req, name, EvalPaused, iteration, sc.evidence, meter.snapshot()); err != nil {
 				return EvalReport{}, err
 			}
 			report.Evidence, report.Report = sc.evidence, EvalReportRelPath(name)
@@ -362,7 +375,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		}
 		report := EvalReport{Status: EvalPassed, Iterations: iteration, Revised: revised, MergedInto: merge.into, MergeReason: merge.why, OldTaskMissing: oldTaskMissing, RenamedFrom: renamedFrom}
 		if scored {
-			if err := writeEvalEvidence(req, name, EvalPassed, iteration, sc.evidence); err != nil {
+			if err := writeEvalEvidence(req, name, EvalPassed, iteration, sc.evidence, meter.snapshot()); err != nil {
 				return EvalReport{}, err
 			}
 			report.Evidence, report.Report = sc.evidence, EvalReportRelPath(name)
@@ -388,7 +401,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 	needsDecision := func(detail string) (EvalReport, error) {
 		report := EvalReport{Status: EvalNeedsDecision, Iterations: req.Iterations, Detail: detail, MergedInto: merge.into, MergeReason: merge.why, OldTaskMissing: oldTaskMissing}
 		if scored {
-			if err := writeEvalEvidence(req, name, EvalNeedsDecision, req.Iterations, sc.evidence); err != nil {
+			if err := writeEvalEvidence(req, name, EvalNeedsDecision, req.Iterations, sc.evidence, meter.snapshot()); err != nil {
 				return EvalReport{}, err
 			}
 			report.Evidence, report.Report = sc.evidence, EvalReportRelPath(name)
@@ -396,7 +409,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		return report, writeEvalRecord(req.RecordDir, record(EvalNeedsDecision, req.Iterations, detail))
 	}
 	if scored {
-		loop := scoredLoop{req: req, target: target, name: name, targetName: targetName, tasks: tasks, start: start, agents: agents, state: &sc,
+		loop := scoredLoop{meter: meter, req: req, target: target, name: name, targetName: targetName, tasks: tasks, start: start, agents: agents, state: &sc,
 			current: func() []byte { return current }, revise: func(next []byte) { current, revised = next, true },
 			pause: pause, passed: passed, needsDecision: needsDecision}
 		return loop.run(ctx)
@@ -412,6 +425,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		if len(tasks[k].criteria) > 0 {
 			continue
 		}
+		meter.at(start, tasks[k].rel)
 		exam := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: "ROLE: exam\n" +
 			"You write the exam for a skill eval. Read the task and the skill below and write the acceptance criteria an independent judge can check from a candidate's final message and diff alone. Each criterion is one observable outcome.\n" +
 			"Reply with only JSON: {\"criteria\": [{\"id\": \"C1\", \"text\": \"...\"}]}\n\n## Task\n\n" + string(tasks[k].body) + "\n## Skill " + targetName + "\n\n" + string(current)})
@@ -454,6 +468,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 	for iteration := start; iteration <= req.Iterations; iteration++ {
 		runs := make([][]evalCandidate, len(tasks))
 		for k, t := range tasks {
+			meter.at(iteration, t.rel)
 			candidates, err := runEvalCandidates(ctx, target, targetName, current, string(t.body), filepath.Join(runDir, fmt.Sprintf("iteration-%d", iteration), fmt.Sprintf("task-%d", k+1)), agents, nil)
 			if err != nil {
 				return EvalReport{}, err
@@ -500,6 +515,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 			if len(ran) == 0 {
 				continue
 			}
+			meter.at(iteration, t.rel)
 			judged := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: judgePrompt.String()})
 			switch judged.Status {
 			case AgentLimited:
@@ -524,6 +540,7 @@ func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalRepo
 		if iteration == req.Iterations {
 			break
 		}
+		meter.at(iteration, "")
 		revision := agents.Run(ctx, AgentRun{Dir: req.Root, Model: req.Model, Timeout: 10 * time.Minute, Prompt: "ROLE: revise\n" +
 			"You maintain the skill below. Candidates that used it failed these criteria of the exam. Rewrite the skill so the next candidates meet every criterion; keep what already works.\n" +
 			"Reply with only the full new SKILL.md, frontmatter included.\n\n## Criteria\n\n" + criteria.String() + "\n## Failures\n\n" + strings.Join(failures, "\n") + "\n\n## Skill " + targetName + "\n\n" + string(current)})
@@ -607,7 +624,7 @@ func runEvalCandidates(ctx context.Context, req EvalRequest, name string, skill 
 		wg.Add(1)
 		go func(i int, wt string) {
 			defer wg.Done()
-			results[i].result = agents.Run(ctx, AgentRun{Dir: wt, Model: results[i].model, Skill: name, Tools: EvalCandidateTools, Timeout: req.CandidateTimeout, Prompt: prompt})
+			results[i].result = agents.Run(ctx, AgentRun{Dir: wt, Model: results[i].model, Skill: name, Tools: EvalCandidateTools, Timeout: req.CandidateTimeout, Prompt: prompt, Candidate: i + 1})
 		}(i, wt)
 	}
 	wg.Wait()

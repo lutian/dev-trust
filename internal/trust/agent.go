@@ -37,6 +37,8 @@ type AgentRun struct {
 	Tools   []string
 	Model   string
 	Timeout time.Duration
+	// Candidate is the eval candidate's number, 0 for other roles.
+	Candidate int
 }
 
 // AgentResult is the outcome of an AgentRun.
@@ -45,6 +47,8 @@ type AgentResult struct {
 	Output string
 	Reason string
 	Cost   float64
+	// Usage is what the run spent, nil when the agent did not report it.
+	Usage *TokenUsage
 }
 
 // AgentRunner runs headless agents; tests replace it.
@@ -106,10 +110,12 @@ func (r *ClaudeRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 		return AgentResult{Status: AgentFailed, Reason: "claude stopped: " + ctx.Err().Error()}
 	}
 	var reply struct {
-		IsError        bool    `json:"is_error"`
-		Result         string  `json:"result"`
-		APIErrorStatus int     `json:"api_error_status"`
-		Cost           float64 `json:"total_cost_usd"`
+		IsError        bool                   `json:"is_error"`
+		Result         string                 `json:"result"`
+		APIErrorStatus int                    `json:"api_error_status"`
+		Cost           float64                `json:"total_cost_usd"`
+		Usage          *claudeUsage           `json:"usage"`
+		ModelUsage     map[string]claudeUsage `json:"modelUsage"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &reply); err != nil {
 		reason := firstLine(stderr.String())
@@ -133,9 +139,38 @@ func (r *ClaudeRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 		if reply.APIErrorStatus == 429 || usageLimitPattern.MatchString(reason) {
 			status = AgentLimited
 		}
-		return AgentResult{Status: status, Reason: reason, Cost: reply.Cost}
+		return AgentResult{Status: status, Reason: reason, Cost: reply.Cost, Usage: claudeTokens(reply.Usage, reply.ModelUsage)}
 	}
-	return AgentResult{Status: AgentDone, Output: reply.Result, Cost: reply.Cost}
+	return AgentResult{Status: AgentDone, Output: reply.Result, Cost: reply.Cost, Usage: claudeTokens(reply.Usage, reply.ModelUsage)}
+}
+
+// claudeUsage reads both of Claude Code's spellings: usage (snake_case,
+// the main model) and modelUsage (camelCase, every model the run used).
+type claudeUsage struct {
+	Input       int64 `json:"input_tokens"`
+	Output      int64 `json:"output_tokens"`
+	CacheRead   int64 `json:"cache_read_input_tokens"`
+	CacheWrite  int64 `json:"cache_creation_input_tokens"`
+	InputC      int64 `json:"inputTokens"`
+	OutputC     int64 `json:"outputTokens"`
+	CacheReadC  int64 `json:"cacheReadInputTokens"`
+	CacheWriteC int64 `json:"cacheCreationInputTokens"`
+}
+
+// claudeTokens prefers modelUsage, which also counts the helper models a
+// run used, and falls back to usage.
+func claudeTokens(usage *claudeUsage, byModel map[string]claudeUsage) *TokenUsage {
+	if len(byModel) > 0 {
+		var total TokenUsage
+		for _, u := range byModel {
+			total.add(TokenUsage{Input: u.InputC, Output: u.OutputC, CacheRead: u.CacheReadC, CacheWrite: u.CacheWriteC})
+		}
+		return &total
+	}
+	if usage == nil {
+		return nil
+	}
+	return &TokenUsage{Input: usage.Input, Output: usage.Output, CacheRead: usage.CacheRead, CacheWrite: usage.CacheWrite}
 }
 
 func firstLine(s string) string {

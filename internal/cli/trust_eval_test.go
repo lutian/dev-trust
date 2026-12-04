@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,9 +22,19 @@ type cliAgents struct {
 	merge     string
 	exams     int
 	runs      []trust.AgentRun
+	// usage makes every call report 116 tokens and $0.01.
+	usage bool
 }
 
-func (a *cliAgents) Run(_ context.Context, run trust.AgentRun) trust.AgentResult {
+func (a *cliAgents) Run(ctx context.Context, run trust.AgentRun) trust.AgentResult {
+	result := a.play(ctx, run)
+	if a.usage {
+		result.Usage, result.Cost = &trust.TokenUsage{Input: 100, Output: 10, CacheRead: 5, CacheWrite: 1}, 0.01
+	}
+	return result
+}
+
+func (a *cliAgents) play(_ context.Context, run trust.AgentRun) trust.AgentResult {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.runs = append(a.runs, run)
@@ -328,4 +339,66 @@ func TestRunTrustEvalJudgeScoresTheDeliveredWorkOnly(t *testing.T) {
 		}
 	}
 	t.Fatal("no judge run")
+}
+
+func TestRunTrustEvalReportsTheTokensOfEveryIterationAndModel(t *testing.T) {
+	root := evalProject(t)
+	useAgents(t, &cliAgents{judgePass: false, usage: true})
+
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--iterations", "2")
+
+	if ExitCode(err) != ExitNeedsDecision {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{
+		"trust eval: usage iteration 1: 696 tokens in 6 calls (m-three, m-one, m-two)",
+		"trust eval: usage iteration 2: 580 tokens in 5 calls (m-three, m-one, m-two)",
+		"trust eval: usage total: 1276 tokens (input 1100, output 110, cache read 55, cache write 11) in 11 calls, $0.11 reported",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	var report struct {
+		Calls []trust.EvalCall `json:"calls"`
+		Usage trust.EvalUsage  `json:"usage"`
+	}
+	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(trust.EvalReportRelPath("fix-bugs"))))
+	if err != nil || json.Unmarshal(content, &report) != nil {
+		t.Fatalf("report: %v", err)
+	}
+	if len(report.Calls) != 11 || report.Usage.TotalTokens != 1276 || len(report.Usage.Iterations) != 2 || report.Usage.Iterations[1].TotalTokens != 580 {
+		t.Fatalf("report usage = %+v, %d calls", report.Usage, len(report.Calls))
+	}
+	roles := map[string]int{}
+	for _, c := range report.Calls {
+		roles[c.Role]++
+		if c.Role == "candidate" && (c.Candidate < 1 || c.Model != []string{"m-one", "m-two", "m-three"}[c.Candidate-1]) {
+			t.Fatalf("candidate call = %+v", c)
+		}
+		if c.Role != "candidate" && c.Model != "m-three" || c.TotalTokens != 116 || c.Task != "evals/fix-bugs.md" && c.Role != "revise" {
+			t.Fatalf("call = %+v", c)
+		}
+	}
+	if roles["exam"] != 2 || roles["candidate"] != 6 || roles["judge"] != 2 || roles["revise"] != 1 {
+		t.Fatalf("roles = %v", roles)
+	}
+	evidence, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(trust.EvalEvidenceRelPath("fix-bugs"))))
+	if !strings.Contains(string(evidence), "## Token usage") || !strings.Contains(string(evidence), "| 2 | 5 | m-three, m-one, m-two | 580 |") {
+		t.Fatalf("EVIDENCE.md:\n%s", evidence)
+	}
+}
+
+func TestRunTrustEvalJSONCarriesTheUsage(t *testing.T) {
+	root := evalProject(t)
+	useAgents(t, &cliAgents{judgePass: true, usage: true})
+
+	out, _ := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--json")
+
+	var result struct {
+		Usage trust.EvalUsage `json:"usage"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Usage.TotalTokens != 580 || result.Usage.Calls != 5 {
+		t.Fatalf("usage = %+v, err = %v, out %s", result.Usage, err, out)
+	}
 }

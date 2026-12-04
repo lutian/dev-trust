@@ -664,6 +664,15 @@ The models belong to the agent that runs the eval. Leave `eval.models` empty to 
 
 A model or coordinator of another provider is refused before any agent runs. A custom `eval.agent` template has no provider: list its 3 models yourself.
 
+Every agent run is metered: role (dedupe, merge, exam, candidate, judge, revise), iteration, task, candidate, model, status, tokens (input, output, cache read, cache write) and cost when the agent reports it (Claude Code does; Codex and Cursor report tokens only; a custom `eval.agent` reports nothing). `eval` prints the tokens and models of every iteration and the total:
+
+```text
+trust eval: usage iteration 1: 696 tokens in 6 calls (opus, haiku, sonnet)
+trust eval: usage total: 1276 tokens (input 1100, output 110, cache read 55, cache write 11) in 11 calls, $0.11 reported
+```
+
+`report.json` keeps every call under `calls` and the totals under `usage`; `EVIDENCE.md` has a "Token usage" table per iteration and per call; `eval --json` carries `usage`.
+
 Scores, checks and transcripts with their SHA-256 go to `.dev-trust/evals/<skill>/report.json` and `EVIDENCE.md`. It runs `claude` headless by default; `--agent codex` uses `codex exec`, and `--agent cursor` uses `cursor-agent`. A new skill that does the same job as an existing one is merged into it. Candidates run shell commands as your user: evaluate only skills you trust.
 
 ## CI gate

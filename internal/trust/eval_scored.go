@@ -88,6 +88,9 @@ type EvalReportFile struct {
 	Coordinator string         `json:"coordinator"`
 	At          string         `json:"at"`
 	Evidence    []EvalEvidence `json:"evidence"`
+	// Calls are every agent run of the eval so far and Usage their totals.
+	Calls []EvalCall `json:"calls"`
+	Usage EvalUsage  `json:"usage"`
 }
 
 type scoredState struct {
@@ -100,6 +103,7 @@ type scoredState struct {
 // scoredLoop runs the iterations of a scored eval; RunEval owns the setup
 // (resume, dedupe, merge) and the outcomes.
 type scoredLoop struct {
+	meter            *evalMeter
 	req, target      EvalRequest
 	name, targetName string
 	tasks            []evalTask
@@ -136,6 +140,7 @@ func (l *scoredLoop) run(ctx context.Context) (EvalReport, error) {
 			earlier := st.exams
 			var exams []EvalExam
 			for _, t := range l.tasks {
+				l.meter.at(iteration, t.rel)
 				exam, limited, err := l.writeExam(ctx, t, iteration, earlier)
 				if err != nil {
 					return EvalReport{}, err
@@ -155,6 +160,7 @@ func (l *scoredLoop) run(ctx context.Context) (EvalReport, error) {
 		}
 		runs := make([][]evalCandidate, len(l.tasks))
 		for k := range l.tasks {
+			l.meter.at(iteration, l.tasks[k].rel)
 			candidates, err := runEvalCandidates(ctx, l.target, l.targetName, l.current(), st.exams[k].Prompt, filepath.Join(runDir, fmt.Sprintf("iteration-%d", iteration), fmt.Sprintf("task-%d", k+1)), l.agents, &scoredCandidates{models: l.req.Models, checks: st.exams[k].Criteria})
 			if err != nil {
 				return EvalReport{}, err
@@ -178,6 +184,7 @@ func (l *scoredLoop) run(ctx context.Context) (EvalReport, error) {
 			if len(l.tasks) > 1 {
 				label = "Task " + l.tasks[k].rel + ", "
 			}
+			l.meter.at(iteration, l.tasks[k].rel)
 			judged, limited, err := l.judge(ctx, st.exams[k], runs[k])
 			if err != nil {
 				return EvalReport{}, err
@@ -208,6 +215,7 @@ func (l *scoredLoop) run(ctx context.Context) (EvalReport, error) {
 				fmt.Fprintf(&criteria, "- %s: %s (check: %s)\n", c.ID, c.Text, c.Check)
 			}
 		}
+		l.meter.at(iteration, "")
 		revision := l.agents.Run(ctx, AgentRun{Dir: l.req.Root, Model: l.req.Model, Timeout: 10 * time.Minute, Prompt: "ROLE: revise\n" +
 			"You maintain the skill below. Candidates that used it on three different models did not all score 10/10: a criterion passes only when its executable check exits 0 in the candidate's workspace, and the judge scored each candidate from 0 to 10. Rewrite the skill so every candidate meets every criterion; keep what already works. The next iteration gets a fresh exam, so fix the cause, not this exam.\n" +
 			"Reply with only the full new SKILL.md, frontmatter included.\n\n## Criteria\n\n" + criteria.String() + "\n## Failures\n\n" + strings.Join(failures, "\n") + "\n\n## Skill " + l.targetName + "\n\n" + string(l.current())})
@@ -447,14 +455,17 @@ func sameModels(a, b []string) bool {
 }
 
 // writeEvalEvidence writes the scored report and its EVIDENCE markdown.
-func writeEvalEvidence(req EvalRequest, name string, status EvalStatus, iterations int, evidence []EvalEvidence) error {
+func writeEvalEvidence(req EvalRequest, name string, status EvalStatus, iterations int, evidence []EvalEvidence, calls []EvalCall) error {
 	dir := filepath.Join(req.RecordDir, name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	report := EvalReportFile{Schema: "dev-trust.eval-report/v1", Skill: name, Status: string(status), Iterations: iterations, Models: req.Models, Coordinator: req.Model, At: time.Now().UTC().Format(time.RFC3339), Evidence: evidence}
+	report := EvalReportFile{Schema: "dev-trust.eval-report/v1", Skill: name, Status: string(status), Iterations: iterations, Models: req.Models, Coordinator: req.Model, At: time.Now().UTC().Format(time.RFC3339), Evidence: evidence, Calls: calls, Usage: SummarizeEvalCalls(calls)}
 	if report.Evidence == nil {
 		report.Evidence = []EvalEvidence{}
+	}
+	if report.Calls == nil {
+		report.Calls = []EvalCall{}
 	}
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
@@ -481,6 +492,7 @@ func writeEvalEvidence(req EvalRequest, name string, status EvalStatus, iteratio
 		}
 		fmt.Fprintf(&md, "| %d | %d | %s | %d/10 (judge %d) | %s | %s | %s | %s |\n", e.Iteration, e.Candidate, e.Model, e.Score, e.JudgeScore, strings.Join(checks, ", "), e.Transcript, e.SHA256, e.Task)
 	}
+	writeUsageMarkdown(&md, report.Usage, report.Calls)
 	if err := os.WriteFile(filepath.Join(dir, "EVIDENCE.md"), []byte(md.String()), 0o644); err != nil {
 		return fmt.Errorf("write the eval evidence of %s: %w", name, err)
 	}

@@ -73,6 +73,7 @@ func (r *CodexRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 	var output, failure string
 	completed := false
 	usedTool := false
+	var usage *TokenUsage
 	for _, line := range bytes.Split(stdout.Bytes(), []byte{'\n'}) {
 		var event struct {
 			Type string `json:"type"`
@@ -83,6 +84,12 @@ func (r *CodexRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 			Error struct {
 				Message string `json:"message"`
 			} `json:"error"`
+			Usage *struct {
+				Input      int64 `json:"input_tokens"`
+				Cached     int64 `json:"cached_input_tokens"`
+				CacheWrite int64 `json:"cache_write_input_tokens"`
+				Output     int64 `json:"output_tokens"`
+			} `json:"usage"`
 		}
 		if json.Unmarshal(line, &event) != nil {
 			continue
@@ -101,6 +108,13 @@ func (r *CodexRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 			}
 		case "turn.completed":
 			completed = true
+			if u := event.Usage; u != nil {
+				// input_tokens includes the cached tokens.
+				if usage == nil {
+					usage = &TokenUsage{}
+				}
+				usage.add(TokenUsage{Input: max(u.Input-u.Cached-u.CacheWrite, 0), Output: u.Output, CacheRead: u.Cached, CacheWrite: u.CacheWrite})
+			}
 		case "turn.failed", "error":
 			if event.Error.Message != "" {
 				failure = event.Error.Message
@@ -108,7 +122,7 @@ func (r *CodexRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 		}
 	}
 	if len(run.Tools) == 0 && usedTool {
-		return AgentResult{Status: AgentFailed, Reason: "codex eval non-candidate role used a tool; it must answer from the supplied prompt only"}
+		return AgentResult{Status: AgentFailed, Reason: "codex eval non-candidate role used a tool; it must answer from the supplied prompt only", Usage: usage}
 	}
 	if runErr != nil || !completed || strings.TrimSpace(output) == "" || failure != "" {
 		reason := failure
@@ -125,9 +139,9 @@ func (r *CodexRunner) Run(ctx context.Context, run AgentRun) AgentResult {
 		if codexUsageLimit(reason) {
 			status = AgentLimited
 		}
-		return AgentResult{Status: status, Reason: "codex printed no completed result: " + reason}
+		return AgentResult{Status: status, Reason: "codex printed no completed result: " + reason, Usage: usage}
 	}
-	return AgentResult{Status: AgentDone, Output: output}
+	return AgentResult{Status: AgentDone, Output: output, Usage: usage}
 }
 
 func codexUsageLimit(reason string) bool {
