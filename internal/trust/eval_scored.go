@@ -146,6 +146,9 @@ func (l *scoredLoop) run(ctx context.Context) (EvalReport, error) {
 					return EvalReport{}, err
 				}
 				if limited != "" {
+					// The resume writes this iteration's exams afresh, never
+					// reusing the last iteration's.
+					st.exams = nil
 					return l.pause(limited, iteration)
 				}
 				if slices.Contains(st.hashes, exam.hash()) {

@@ -29,6 +29,9 @@ type EvalSettings struct {
 	// a run that exited nonzero, mean the account's usage ran out: the eval
 	// pauses instead of failing. Claude Code's own messages always match.
 	LimitPatterns []string `yaml:"limit_patterns,omitempty"`
+	// BudgetTokens caps the tokens one skill version may spend in an eval,
+	// resumes included; 0 means no cap.
+	BudgetTokens int64 `yaml:"budget_tokens,omitempty"`
 }
 
 const modelPlaceholder = "{model}"
@@ -49,6 +52,9 @@ func (s EvalSettings) validate() error {
 	}
 	if _, err := compileLimitPatterns(s.LimitPatterns); err != nil {
 		return err
+	}
+	if s.BudgetTokens < 0 {
+		return fmt.Errorf("eval.budget_tokens must be 0 (no cap) or a positive number of tokens, got %d", s.BudgetTokens)
 	}
 	return nil
 }

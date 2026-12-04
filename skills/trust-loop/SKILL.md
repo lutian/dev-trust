@@ -64,7 +64,7 @@ A driver that fails on your branch found a bug, and the bug is a lesson for the 
 This is the one list of reasons to stop and ask the user (S0). Anything else is a block you fix and recheck.
 
 1. A line says `needs your decision`: a skill, or a merge of two skills, still failed after its last `trust eval` iteration.
-2. `trust eval` says it was paused by the usage limit: say so, and rerun the same command once the limit resets.
+2. `trust eval` says it was paused by the usage limit: say so, and rerun the same command once the limit resets. Paused because the token budget is spent: say so with the spend it printed; only the user raises `eval.budget_tokens`.
 3. The spec itself is wrong, or two specs contradict each other. Never change the expectation to make a test pass.
 4. You need to install something (an SDK, emulator, browser, package manager, `ffprobe`): say what and why, and wait for approval.
 5. A spec no driver can prove (for example a docs-only `S#`). Only an entry already in `.dev-trust/unproven-specs.yaml` on the base revision justifies it; one you add is `guardrails-weakened`, so the user decides.

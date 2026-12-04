@@ -68,6 +68,9 @@ type EvalRequest struct {
 	// executable checks each iteration, a 0-10 score per candidate, and
 	// evidence per iteration and candidate. Model then runs the coordinator.
 	Models []string
+	// BudgetTokens caps what this skill version may spend, the calls of a
+	// paused run included; 0 means no cap.
+	BudgetTokens int64
 }
 
 // EvalReport is what RunEval found.
@@ -96,6 +99,8 @@ type EvalReport struct {
 	// whatever the outcome.
 	Calls []EvalCall
 	Usage EvalUsage
+	// BudgetSpent is true when the eval paused on its token budget.
+	BudgetSpent bool
 }
 
 // EvalRecord is the stored outcome for a skill; ContentHash ties a pass to
@@ -125,6 +130,11 @@ type EvalRecord struct {
 	Exams      []EvalExam     `json:"exams,omitempty"`
 	ExamHashes []string       `json:"exam_hashes,omitempty"`
 	Evidence   []EvalEvidence `json:"evidence,omitempty"`
+	// A paused eval keeps the agent runs it paid for, so a resume keeps
+	// counting them against the token budget; BudgetSpent says the budget,
+	// not the usage limit, paused it.
+	Calls       []EvalCall `json:"calls,omitempty"`
+	BudgetSpent bool       `json:"budget_spent,omitempty"`
 }
 
 // SkillContentHash identifies one version of a SKILL.md.
@@ -228,7 +238,7 @@ type evalVerdict struct {
 // in their own worktrees, has a judge score them, and revises the skill
 // until it passes or the iterations run out.
 func RunEval(ctx context.Context, req EvalRequest, agents AgentRunner) (EvalReport, error) {
-	meter := newEvalMeter(agents)
+	meter := newEvalMeter(agents, req.BudgetTokens)
 	report, err := runEval(ctx, req, meter)
 	report.Calls = meter.snapshot()
 	report.Usage = SummarizeEvalCalls(report.Calls)
@@ -261,6 +271,11 @@ func runEval(ctx context.Context, req EvalRequest, meter *evalMeter) (EvalReport
 		req.CandidateTimeout = 30 * time.Minute
 	}
 	hash := SkillContentHash(original)
+	// A paused run of this version already spent its calls: they count
+	// against the budget and stay in the report.
+	if previous, found, err := ReadEvalRecord(req.RecordDir, name); err == nil && found && previous.Status == EvalPaused && previous.ContentHash == hash {
+		meter.seed(previous.Calls)
+	}
 	var examDoc struct {
 		Criteria []EvalCriterion `json:"criteria"`
 	}
@@ -306,10 +321,11 @@ func runEval(ctx context.Context, req EvalRequest, meter *evalMeter) (EvalReport
 	pause := func(reason string, iteration int) (EvalReport, error) {
 		paused := record(EvalPaused, iteration, reason)
 		paused.Exam, paused.ResumeIteration = examDoc.Criteria, max(iteration, 1)
+		paused.Calls, paused.BudgetSpent = meter.snapshot(), meter.budgetHit()
 		if revised {
 			paused.Revision = string(current)
 		}
-		report := EvalReport{Status: EvalPaused, Iterations: iteration, Detail: reason, MergedInto: merge.into, MergeReason: merge.why}
+		report := EvalReport{Status: EvalPaused, Iterations: iteration, Detail: reason, MergedInto: merge.into, MergeReason: merge.why, BudgetSpent: paused.BudgetSpent}
 		// Only a pause inside the iterations resumes a scored eval; one in
 		// the dedupe or the merge starts over.
 		if scored && iteration >= 1 {

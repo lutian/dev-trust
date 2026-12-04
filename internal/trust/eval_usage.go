@@ -104,10 +104,27 @@ type evalMeter struct {
 	calls     []EvalCall
 	iteration int
 	task      string
+	// budget caps the tokens of every call, seeded ones included; 0 means
+	// no cap. spent says a call was refused because the budget ran out.
+	budget int64
+	spent  bool
 }
 
-func newEvalMeter(inner AgentRunner) *evalMeter {
-	return &evalMeter{inner: inner}
+func newEvalMeter(inner AgentRunner, budget int64) *evalMeter {
+	return &evalMeter{inner: inner, budget: budget}
+}
+
+// seed counts the calls a paused run of the same skill version paid for.
+func (m *evalMeter) seed(calls []EvalCall) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(slices.Clone(calls), m.calls...)
+}
+
+func (m *evalMeter) budgetHit() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.spent
 }
 
 // at attributes the next runs to iteration and task.
@@ -119,6 +136,18 @@ func (m *evalMeter) at(iteration int, task string) {
 
 func (m *evalMeter) Run(ctx context.Context, run AgentRun) AgentResult {
 	m.mu.Lock()
+	if m.budget > 0 {
+		var spent int64
+		for _, c := range m.calls {
+			spent += c.TotalTokens
+		}
+		// A refused call is not run and not recorded: it spent nothing.
+		if spent >= m.budget {
+			m.spent = true
+			m.mu.Unlock()
+			return AgentResult{Status: AgentLimited, Reason: fmt.Sprintf("the token budget is spent (%d of %d tokens)", spent, m.budget)}
+		}
+	}
 	call := EvalCall{Iteration: m.iteration, Task: m.task, Role: evalRole(run.Prompt), Candidate: run.Candidate, Model: run.Model}
 	m.mu.Unlock()
 	result := m.inner.Run(ctx, run)

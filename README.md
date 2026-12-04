@@ -509,6 +509,7 @@ eval:
   models: [haiku, sonnet, opus]             # 3 distinct models; default: the agent's trio
   coordinator: sonnet                       # writes exams, judges; default: last model
   limit_patterns: ["usage limit reached"]   # output that means "usage ran out"
+  budget_tokens: 2000000                    # optional; max tokens per skill version, resumes included
 ```
 
 A changed `SKILL.md` listed in `skill_evals` blocks `check` as `skill-unproven` until its current content passes an eval. See [Skill evals](#skill-evals).
@@ -651,7 +652,7 @@ How it works:
 | Result | Exit | What to do |
 |--------|------|------------|
 | passed | 0 | Commit the skill, `.dev-trust/evals/<skill>.json` and `.dev-trust/evals/<skill>/`. |
-| paused | 3 | The usage limit was hit. Rerun `dev-trust eval --cwd . --resume` after it resets; the same exam continues. |
+| paused | 3 | The usage limit was hit: rerun `dev-trust eval --cwd . --resume` after it resets; the same exam continues. Or the token budget is spent: raise `eval.budget_tokens`, then `--resume`. |
 | needs_decision | 4 | It still failed after the last iteration. A person decides. |
 
 The models belong to the agent that runs the eval. Leave `eval.models` empty to use its trio, or list 3 of its models:
@@ -670,6 +671,8 @@ Every agent run is metered: role (dedupe, merge, exam, candidate, judge, revise)
 trust eval: usage iteration 1: 696 tokens in 6 calls (opus, haiku, sonnet)
 trust eval: usage total: 1276 tokens (input 1100, output 110, cache read 55, cache write 11) in 11 calls, $0.11 reported
 ```
+
+`eval.budget_tokens` caps what one version of a skill may spend. Before each agent run the eval adds up the tokens already spent, the runs of a paused eval of the same version included; once they reach the budget, no new run starts and the eval pauses (exit 3) with `paused: the token budget is spent (N of M tokens)`. Runs already going finish, so the three parallel candidates may overshoot it by one batch. A resume on a spent budget pauses again without running anything, so spending more always means raising the budget yourself. Unset or 0 means no cap. A rerun after `needs_decision` starts a fresh budget.
 
 `report.json` keeps every call under `calls` and the totals under `usage`; `EVIDENCE.md` has a "Token usage" table per iteration and per call; `eval --json` carries `usage`.
 

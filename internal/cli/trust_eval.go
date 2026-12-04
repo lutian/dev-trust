@@ -250,7 +250,7 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 	_, _ = fmt.Fprintf(stdout, "trust eval: %s with %s (%s), up to %s\n", name, plural(candidates, "candidate"), strings.Join(opts.models, ", "), plural(opts.iterations, "iteration"))
 	report, err := trust.RunEval(ctx, trust.EvalRequest{
 		Root: root, Skill: inRoot(opts.skill), Task: inRoot(opts.task),
-		Candidates: candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: settings.CoordinatorModel(), Models: opts.models, SkillTasks: skillTasks,
+		Candidates: candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: settings.CoordinatorModel(), Models: opts.models, SkillTasks: skillTasks, BudgetTokens: settings.BudgetTokens,
 	}, runner)
 	printTrustEvalUsage(stdout, report.Usage)
 	if err != nil {
@@ -285,6 +285,9 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 		}
 		return report, nil
 	case trust.EvalPaused:
+		if report.BudgetSpent {
+			return report, withOutcome(trust.OutcomePaused, fmt.Errorf("trust eval: paused: %s; nothing is approved while it is paused; raise eval.budget_tokens in %s and rerun 'dev-trust eval --cwd %s --resume'", report.Detail, trust.ConfigRelPath, root))
+		}
 		return report, withOutcome(trust.OutcomePaused, fmt.Errorf("trust eval: paused by the usage limit (%s); nothing is approved while it is paused; rerun 'dev-trust eval --cwd %s --resume' after it resets", report.Detail, root))
 	case trust.EvalNeedsDecision:
 		if report.MergedInto != "" {

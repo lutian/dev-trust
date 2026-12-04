@@ -402,3 +402,54 @@ func TestRunTrustEvalJSONCarriesTheUsage(t *testing.T) {
 		t.Fatalf("usage = %+v, err = %v, out %s", result.Usage, err, out)
 	}
 }
+
+func budgetEvalProject(t *testing.T, budget int) string {
+	t.Helper()
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, fmt.Sprintf("version: 1\nenabled: true\n%s  budget_tokens: %d\n", cliEvalModels, budget))
+	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", "---\nname: fix-bugs\n---\nWrite the test first.\n")
+	writeProjectFile(t, root, "evals/fix-bugs.md", "Fix the off-by-one.\n")
+	commitAll(t, root, "skill")
+	return root
+}
+
+func TestRunTrustEvalPausesWhenTheTokenBudgetIsSpent(t *testing.T) {
+	root := budgetEvalProject(t, 600)
+	agents := &cliAgents{judgePass: false, usage: true}
+	useAgents(t, agents)
+
+	out, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md")
+
+	// 116 tokens a call: exam, 3 candidates and the judge spend 580, the
+	// revision starts under 600 and ends at 696, so iteration 2 never starts.
+	if ExitCode(err) != ExitPaused || !strings.Contains(err.Error(), "trust eval: paused: the token budget is spent (696 of 600 tokens); nothing is approved while it is paused; raise eval.budget_tokens in .dev-trust/trust.yaml and rerun 'dev-trust eval --cwd "+root+" --resume'") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(agents.runs) != 6 || !strings.Contains(out, "trust eval: usage total: 696 tokens") {
+		t.Fatalf("%d runs, output %s", len(agents.runs), out)
+	}
+	record, _, _ := trust.ReadEvalRecord(filepath.Join(root, trust.EvalRecordsRelPath), "fix-bugs")
+	if record.Status != trust.EvalPaused || !record.BudgetSpent || len(record.Calls) != 6 {
+		t.Fatalf("record = %+v", record)
+	}
+}
+
+func TestRunTrustEvalResumeKeepsCountingTheSpentBudget(t *testing.T) {
+	root := budgetEvalProject(t, 600)
+	agents := &cliAgents{judgePass: false, usage: true}
+	useAgents(t, agents)
+	_, _ = runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md")
+
+	_, err := runTrustCapture("eval", "--cwd", root, "--resume")
+
+	if ExitCode(err) != ExitPaused || !strings.Contains(err.Error(), "the token budget is spent (696 of 600 tokens)") || len(agents.runs) != 6 {
+		t.Fatalf("a resume on a spent budget ran %d agents, err = %v", len(agents.runs), err)
+	}
+
+	writeProjectFile(t, root, trust.ConfigRelPath, "version: 1\nenabled: true\n"+cliEvalModels+"  budget_tokens: 100000\n")
+	out, err := runTrustCapture("eval", "--cwd", root, "--resume")
+
+	if ExitCode(err) != ExitNeedsDecision || !strings.Contains(out, "trust eval: usage total: 1972 tokens") || !strings.Contains(out, "in 17 calls") {
+		t.Fatalf("err = %v, output %s", err, out)
+	}
+}

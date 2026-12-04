@@ -214,8 +214,9 @@ COMMANDS
             Runs claude headless by default (--agent claude-code).
             Inside Cursor or with --agent cursor, the exam runs cursor-agent;
             inside Codex or with --agent codex, it runs codex exec.
-            A usage limit pauses the eval
-            (exit 3; resume with --resume), and a skill that still fails needs your
+            A usage limit, or eval.budget_tokens spent by this skill version
+            (resumes included), pauses the eval
+            (exit 3; resume with --resume, after raising the budget), and a skill that still fails needs your
             decision. A new skill is first compared with the project's other
             skills: one doing the same or a similar job is merged into the
             existing skill, the merge is proven, and the new folder is

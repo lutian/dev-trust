@@ -88,6 +88,9 @@ func CheckSkillEval(root string, cfg Config, dir string, content []byte, record 
 	case record.Status == EvalNeedsDecision:
 		message = fmt.Sprintf("needs your decision: the eval of this version still failed after %d iterations; change the skill or the task and rerun %s", record.Iterations, rerun)
 		outcome = OutcomeNeedsDecision
+	case record.Status == EvalPaused && record.BudgetSpent:
+		message = fmt.Sprintf("the eval of this version is paused: %s; raise eval.budget_tokens in %s and rerun %s", record.Detail, ConfigRelPath, rerun)
+		outcome = OutcomePaused
 	case record.Status == EvalPaused:
 		message = fmt.Sprintf("the eval of this version was paused by the usage limit; rerun %s after it resets", rerun)
 		outcome = OutcomePaused

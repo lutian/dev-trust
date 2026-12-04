@@ -57,3 +57,21 @@ func TestEvalSettingsForProviderKeepsACustomAgentUnchecked(t *testing.T) {
 		t.Fatalf("models = %v, err = %v", got.Models, err)
 	}
 }
+
+func TestCheckSkillEvalNamesASpentTokenBudget(t *testing.T) {
+	content := []byte("---\nname: fix-bugs\n---\nWrite the test first.\n")
+	cfg := Config{SkillEvals: []SkillEval{{Skill: "skills/fix-bugs", Task: "evals/fix-bugs.md"}}}
+	record := EvalRecord{Skill: "fix-bugs", ContentHash: SkillContentHash(content), Status: EvalPaused, BudgetSpent: true, Detail: "the token budget is spent (696 of 600 tokens)"}
+
+	v, blocked := CheckSkillEval("/p", cfg, "skills/fix-bugs", content, &record)
+
+	if !blocked || v.Outcome != OutcomePaused || !strings.Contains(v.Message, "the eval of this version is paused: the token budget is spent (696 of 600 tokens); raise eval.budget_tokens in .dev-trust/trust.yaml and rerun") {
+		t.Fatalf("violation = %+v", v)
+	}
+}
+
+func TestEvalSettingsRefuseANegativeBudget(t *testing.T) {
+	if err := (EvalSettings{BudgetTokens: -1}).validate(); err == nil || !strings.Contains(err.Error(), "eval.budget_tokens must be 0 (no cap) or a positive number of tokens") {
+		t.Fatalf("err = %v", err)
+	}
+}
