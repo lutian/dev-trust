@@ -35,7 +35,7 @@ type trustDeliveryVerdict struct {
 
 func evaluateTrustDelivery(root string) (*trustDeliveryVerdict, error) {
 	var out bytes.Buffer
-	checkErr := runTrustCheck(root, trustOptions{json: true}, &out)
+	checkErr := runTrustCheck(root, trustOptions{json: true, deferCommitted: !trustInCI()}, &out)
 	cfg, found, loadErr := trust.Load(root)
 	// A project switched off (enabled: false, as 'dev-trust off' sets) is
 	// quiet: off is a decision, and trust check still reports it against the

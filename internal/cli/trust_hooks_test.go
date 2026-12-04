@@ -159,6 +159,7 @@ func prePushWithStdin(t *testing.T, root, stdin string) (string, error) {
 const zeroSHA = "0000000000000000000000000000000000000000"
 
 func TestRunTrustPrePushChecksAgainstTheRemoteCommit(t *testing.T) {
+	t.Setenv("CI", "true")
 	root := newTrustGitRoot(t)
 	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
 	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
@@ -174,6 +175,26 @@ func TestRunTrustPrePushChecksAgainstTheRemoteCommit(t *testing.T) {
 
 	if err == nil || !strings.Contains(out, "guardrails-weakened: rule no-code-comments disabled; ") {
 		t.Fatalf("pre-push = %q, %v; want weakening across pushed commits to block", out, err)
+	}
+}
+
+// Locally, a pushed weakening a reviewer may approve does not stop the push:
+// the pull request check decides it with --approved-by.
+func TestRunTrustPrePushLeavesACommittedWeakeningToTheReviewer(t *testing.T) {
+	t.Setenv("CI", "")
+	root := newTrustGitRoot(t)
+	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
+	if _, err := runTrustCapture("init", "--cwd", root); err != nil {
+		t.Fatal(err)
+	}
+	remote := commitAll(t, root, "enable trust")
+	enableTrust(t, root, "version: 1\nenabled: true\nguardrails:\n  disable: [no-code-comments]\n")
+	local := commitAll(t, root, "weaken")
+
+	out, err := prePushWithStdin(t, root, "refs/heads/main "+local+" refs/heads/main "+remote+"\n")
+
+	if err != nil || !strings.Contains(out, "notice: .dev-trust/trust.yaml guardrails-weakened: rule no-code-comments disabled") || !strings.Contains(out, awaitingReviewer) {
+		t.Fatalf("pre-push = %q, %v; want the committed weakening left to the reviewer", out, err)
 	}
 }
 
@@ -262,6 +283,7 @@ func TestRunTrustPrePushRefusesUncommittedChanges(t *testing.T) {
 }
 
 func TestRunTrustPrePushBasesNewBranchOnTheRemoteTrackingRefs(t *testing.T) {
+	t.Setenv("CI", "true")
 	root := newTrustGitRoot(t)
 	writeProjectFile(t, root, "web/a.ts", "export const a = 1\n")
 	if _, err := runTrustCapture("init", "--cwd", root); err != nil {

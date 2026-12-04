@@ -99,7 +99,12 @@ COMMANDS
             driver, environment, dependency, feature map, feature root, mode,
             e2e_tests or skill_evals change, enabled: false or a removed
             configuration: those fail saying so, fixed by restoring the
-            setting from the base; every other violation still fails
+            setting from the base; every other violation still fails.
+            Without --base-ref and outside CI (pre-commit, pre-push, the
+            stop hook, evidence), a weakening --approved-by can accept whose file is
+            committed unchanged is a notice (awaiting_approval) instead: the
+            pull request check decides it. A copy of an earlier version of a
+            skill dev-trust ships is a skill-outdated notice
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell
@@ -382,6 +387,46 @@ type trustOptions struct {
 	// approvedBy is the login of a reviewer whose approved review accepts
 	// the weakenings this change makes (check --approved-by).
 	approvedBy string
+	// deferCommitted turns a weakening a reviewer may approve into a notice
+	// once it is committed: local checks (pre-commit, pre-push, the stop
+	// hook, the evidence) leave it to the pull request check and its --approved-by.
+	deferCommitted bool
+}
+
+// trustInCI reports whether dev-trust runs in CI, where a weakening is never
+// deferred: the pull request check is the one that decides it.
+func trustInCI() bool {
+	return strings.TrimSpace(os.Getenv("CI")) != ""
+}
+
+// trustAwaitingReviewer is appended to a weakening deferred to the reviewer.
+const trustAwaitingReviewer = "; it is committed on this branch, so a reviewer decides it: the pull request check accepts it with --approved-by"
+
+// trustDeferCommitted moves out of blocking every violation a reviewer may
+// approve whose file has no change outside HEAD: the branch commits it, so
+// the pull request shows it to the reviewer. A violation of a changed,
+// untracked or unreadable file stays blocking.
+func trustDeferCommitted(root string, blocking []trust.Violation) (kept, deferred []trust.Violation) {
+	for _, v := range blocking {
+		if v.Approvable && trustCommittedFile(root, v.Path) {
+			v.Outcome = trust.OutcomeAwaitingApproval
+			v.Message += trustAwaitingReviewer
+			deferred = append(deferred, v)
+			continue
+		}
+		kept = append(kept, v)
+	}
+	return kept, deferred
+}
+
+// trustCommittedFile reports whether rel is tracked in HEAD and the work tree
+// and index match it.
+func trustCommittedFile(root, rel string) bool {
+	if rel == "" || exec.Command("git", "-C", root, "cat-file", "-e", "HEAD:"+rel).Run() != nil {
+		return false
+	}
+	return exec.Command("git", "-C", root, "diff", "--quiet", "HEAD", "--", rel).Run() == nil &&
+		exec.Command("git", "-C", root, "diff", "--cached", "--quiet", "HEAD", "--", rel).Run() == nil
 }
 
 // trustLoginPattern is a GitHub user login: letters, digits and single
@@ -509,6 +554,9 @@ func runTrustProjectCommand(args []string, opts trustOptions, stdout io.Writer) 
 	}
 	switch args[0] {
 	case "check":
+		// Without --base-ref, check runs locally (pre-commit, the agent); the
+		// pull request check passes --base-ref.
+		opts.deferCommitted = opts.baseRef == "" && opts.approvedBy == "" && !trustInCI()
 		return runTrustCheck(root, opts, stdout)
 	case "baseline":
 		return runTrustBaseline(root, opts, stdout)
@@ -732,10 +780,19 @@ func reportTrustCheck(root, baseRef string, opts trustOptions, stdout io.Writer,
 		}
 		blocking = append(blocking, v)
 	}
+	if opts.deferCommitted && opts.approvedBy == "" {
+		var deferred []trust.Violation
+		blocking, deferred = trustDeferCommitted(root, blocking)
+		notices = append(notices, deferred...)
+	}
 	annotateTrustViolations(root, baseRef, blocking)
 	annotateTrustViolations(root, baseRef, accepted)
 	if !opts.json {
 		for _, v := range notices {
+			if v.Line == 0 {
+				_, _ = fmt.Fprintf(stdout, "notice: %s %s: %s\n", v.Path, v.Rule, v.Message)
+				continue
+			}
 			_, _ = fmt.Fprintf(stdout, "notice: %s:%d %s: %s\n", v.Path, v.Line, v.Rule, v.Message)
 		}
 		for _, v := range accepted {

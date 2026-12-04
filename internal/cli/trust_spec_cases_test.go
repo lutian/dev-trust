@@ -81,17 +81,77 @@ func TestTrustDeliveryAcceptsAnAffectedSpecJustifiedBeforeTheBranch(t *testing.T
 	}
 }
 
-func TestTrustDeliveryBlocksASpecJustifiedOnTheBranch(t *testing.T) {
+const branchJustifiesS1 = "version: 1\nspecs:\n  - spec: odd/tasks/items.md#S1\n    reason: the API has no observable result yet\n  - spec: odd/tasks/items.md#S2\n    reason: web is not touched\n  - spec: odd/tasks/items.md#S3\n    reason: documentation only\n"
+
+const awaitingReviewer = "; it is committed on this branch, so a reviewer decides it: the pull request check accepts it with --approved-by"
+
+// A weakening committed on the branch waits for the reviewer: the local check
+// reports it as a notice, while the pull request check (--base-ref) and CI
+// still block it until --approved-by accepts it.
+func TestTrustCheckDefersAWeakeningCommittedOnTheBranch(t *testing.T) {
+	t.Setenv("CI", "")
 	root := scopedDeliveryProject(t, "app/items.yaml")
-	writeProjectFile(t, root, ".dev-trust/unproven-specs.yaml", "version: 1\nspecs:\n  - spec: odd/tasks/items.md#S1\n    reason: the API has no observable result yet\n  - spec: odd/tasks/items.md#S2\n    reason: web is not touched\n  - spec: odd/tasks/items.md#S3\n    reason: documentation only\n")
+	writeProjectFile(t, root, ".dev-trust/unproven-specs.yaml", branchJustifiesS1)
+	commitAll(t, root, "justify S1")
+
+	out, err := runTrustCapture("check", "--cwd", root)
+
+	want := "notice: .dev-trust/unproven-specs.yaml guardrails-weakened: odd/tasks/items.md#S1 was added to .dev-trust/unproven-specs.yaml; prove the spec with a driver test case named 'S1: ...' that asserts what it states instead, remove the entry, and rerun 'dev-trust check --cwd " + root + "'" + awaitingReviewer
+	if err != nil || !strings.Contains(out, want) {
+		t.Fatalf("check = %v\n%s\nwant %s", err, out, want)
+	}
+	jsonOut, err := runTrustCapture("check", "--cwd", root, "--json")
+	if err != nil {
+		t.Fatalf("check --json: %v\n%s", err, jsonOut)
+	}
+	report := decodeJSON(t, jsonOut)
+	notices, _ := report["notices"].([]any)
+	if report["outcome"] != trust.OutcomePassed || len(notices) != 1 || notices[0].(map[string]any)["outcome"] != trust.OutcomeAwaitingApproval {
+		t.Fatalf("report = %v; want passed with one awaiting_approval notice", report)
+	}
+
+	if out, err := runTrustCapture("check", "--cwd", root, "--base-ref", "HEAD~2"); err == nil || !strings.Contains(out, "guardrails-weakened: odd/tasks/items.md#S1 was added") {
+		t.Fatalf("check --base-ref accepted a weakening no reviewer approved: %v\n%s", err, out)
+	}
+	t.Setenv("CI", "true")
+	if out, err := runTrustCapture("check", "--cwd", root); err == nil || !strings.Contains(out, "guardrails-weakened: odd/tasks/items.md#S1 was added") {
+		t.Fatalf("check in CI accepted a weakening no reviewer approved: %v\n%s", err, out)
+	}
+}
+
+// The same weakening still blocks while it is not committed: the reviewer
+// sees only what the branch commits.
+func TestTrustCheckBlocksAnUncommittedWeakeningOnTheBranch(t *testing.T) {
+	t.Setenv("CI", "")
+	root := scopedDeliveryProject(t, "app/items.yaml")
+	writeProjectFile(t, root, ".dev-trust/unproven-specs.yaml", branchJustifiesS1)
+
+	out, err := runTrustCapture("check", "--cwd", root)
+
+	if err == nil || !strings.Contains(out, "guardrails-weakened: odd/tasks/items.md#S1 was added") || strings.Contains(out, awaitingReviewer) {
+		t.Fatalf("an uncommitted weakening passed: %v\n%s", err, out)
+	}
+}
+
+// The stop hook and the evidence follow the local check: a committed
+// justification waits for the reviewer instead of stalling the agent.
+func TestTrustDeliveryAcceptsASpecJustifiedOnTheBranchUntilReview(t *testing.T) {
+	t.Setenv("CI", "")
+	root := scopedDeliveryProject(t, "app/items.yaml")
+	writeProjectFile(t, root, ".dev-trust/unproven-specs.yaml", branchJustifiesS1)
 	commitAll(t, root, "justify S1")
 	writeRun(t, root, time.Now(), trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true, Artifacts: []string{"items.log"}, Cases: []trust.CaseResult{{Name: "get item 1", Passed: true}}})
-	out, err := runTrustCapture("check", "--cwd", root)
-	if err == nil || !strings.Contains(out, "guardrails-weakened") || !strings.Contains(out, "unproven-specs") {
-		t.Fatalf("a spec justified on the branch passed: %v\n%s", err, out)
+
+	out, err := runEvidence(t, root, "--risk", "Risk: none")
+
+	if err != nil || !strings.Contains(out, "awaiting reviewer approval: .dev-trust/unproven-specs.yaml guardrails-weakened") {
+		t.Fatalf("evidence = %v\n%s", err, out)
 	}
-	if decision := stopDecision(t, root); decision == nil {
-		t.Fatal("stop hook accepted a spec justified on the branch")
+	if markdown := evidenceFile(t, out); !strings.Contains(markdown, "## Awaiting reviewer approval\n\n- .dev-trust/unproven-specs.yaml guardrails-weakened: odd/tasks/items.md#S1 was added") {
+		t.Fatalf("EVIDENCE.md does not show the weakening awaiting the reviewer:\n%s", markdown)
+	}
+	if decision := stopDecision(t, root); decision != nil {
+		t.Fatalf("stop hook blocked a justification waiting for the reviewer: %v", decision)
 	}
 }
 
@@ -115,6 +175,24 @@ func TestTrustCheckReportsANewUnprovenSpecAsWeakening(t *testing.T) {
 	want := ".dev-trust/unproven-specs.yaml guardrails-weakened: odd/tasks/items.md#S1 was added to .dev-trust/unproven-specs.yaml; prove the spec with a driver test case named 'S1: ...' that asserts what it states instead, remove the entry, and rerun 'dev-trust check --cwd " + root + "'"
 	if !strings.Contains(out, want) {
 		t.Fatalf("output = %s\nwant %s", out, want)
+	}
+}
+
+// A base without the unproven specs file justifies nothing, so every entry
+// the change adds is a weakening.
+func TestTrustCheckReportsAnUnprovenSpecWhenTheBaseHasNoFile(t *testing.T) {
+	root := evidenceProject(t)
+	if err := os.Remove(filepath.Join(root, ".dev-trust", "unproven-specs.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, root, "drop the unproven specs file")
+	writeProjectFile(t, root, ".dev-trust/unproven-specs.yaml", "version: 1\nspecs:\n  - spec: odd/tasks/items.md#S1\n    reason: hard to test\n")
+
+	out, err := trustCheck(t, root)
+
+	want := ".dev-trust/unproven-specs.yaml guardrails-weakened: odd/tasks/items.md#S1 was added to .dev-trust/unproven-specs.yaml"
+	if err == nil || !strings.Contains(out, want) {
+		t.Fatalf("an entry added over a base without the file passed: %v\n%s", err, out)
 	}
 }
 

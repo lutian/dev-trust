@@ -14,4 +14,8 @@ const (
 	// OutcomeAccepted marks a violation a reviewer accepted with an approved
 	// review (check --approved-by); it does not fail the check.
 	OutcomeAccepted = "accepted"
+	// OutcomeAwaitingApproval marks a weakening committed on the branch that
+	// a local check reports as a notice: the pull request check decides it
+	// with --approved-by.
+	OutcomeAwaitingApproval = "awaiting_approval"
 )

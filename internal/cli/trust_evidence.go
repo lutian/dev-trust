@@ -74,6 +74,9 @@ func parseTrustEvidenceOptions(args []string) (trustEvidenceOptions, bool) {
 type trustEvidence struct {
 	Dir     string
 	Missing []string
+	// AwaitingApproval lists the committed weakenings the pull request
+	// reviewer decides (check --approved-by).
+	AwaitingApproval []string
 }
 
 // trustEvidenceRecord is evidence.json, written next to EVIDENCE.md once the
@@ -89,6 +92,9 @@ type trustEvidenceRecord struct {
 	Evidence string              `json:"evidence,omitempty"`
 	Specs    []trustEvidenceSpec `json:"specs,omitempty"`
 	Missing  []string            `json:"missing"`
+	// AwaitingApproval lists the committed weakenings the pull request
+	// reviewer decides with --approved-by.
+	AwaitingApproval []string `json:"awaiting_approval,omitempty"`
 }
 
 type trustEvidenceSpec struct {
@@ -260,7 +266,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	}
 
 	var check bytes.Buffer
-	checkErr := runTrustCheck(root, trustOptions{json: true, baseRef: opts.baseRef, trackedOnly: true}, &check)
+	checkErr := runTrustCheck(root, trustOptions{json: true, baseRef: opts.baseRef, trackedOnly: true, deferCommitted: opts.baseRef == "" && !trustInCI()}, &check)
 	var report trustCheckReport
 	if err := json.Unmarshal(check.Bytes(), &report); err != nil {
 		if checkErr != nil {
@@ -272,6 +278,12 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	// an unusable --base-ref; it is not a clean report.
 	if checkErr != nil && len(report.Violations) == 0 {
 		return trustEvidence{}, checkErr
+	}
+	var awaiting []string
+	for _, v := range report.Notices {
+		if v.Outcome == trust.OutcomeAwaitingApproval {
+			awaiting = append(awaiting, fmt.Sprintf("%s %s: %s", v.Path, v.Rule, v.Message))
+		}
 	}
 	if n := len(report.Violations); n > 0 {
 		var listed []string
@@ -302,6 +314,12 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	}
 
 	markdown := renderTrustEvidence(opts.feature, head, specRel, proofs, run, runDir, lessons, trustDependencyLines(cfg.Environment), strings.TrimSpace(opts.risk))
+	if len(awaiting) > 0 {
+		markdown += "\n## Awaiting reviewer approval\n\n"
+		for _, a := range awaiting {
+			markdown += "- " + a + "\n"
+		}
+	}
 	state, err := trustStateDir(root)
 	if err != nil {
 		return trustEvidence{}, err
@@ -316,7 +334,7 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	if err := os.WriteFile(filepath.Join(dir, "EVIDENCE.md"), []byte(markdown), 0o644); err != nil {
 		return trustEvidence{}, fmt.Errorf("trust evidence: write EVIDENCE.md: %w; rerun %s", err, rerun)
 	}
-	record := trustEvidenceRecord{Schema: trustEvidenceSchema, Outcome: trust.OutcomePassed, Feature: opts.feature, Commit: head, Spec: specRel, Run: runDir, Evidence: filepath.Join(dir, "EVIDENCE.md"), Specs: []trustEvidenceSpec{}, Missing: []string{}}
+	record := trustEvidenceRecord{Schema: trustEvidenceSchema, Outcome: trust.OutcomePassed, Feature: opts.feature, Commit: head, Spec: specRel, Run: runDir, Evidence: filepath.Join(dir, "EVIDENCE.md"), Specs: []trustEvidenceSpec{}, Missing: []string{}, AwaitingApproval: awaiting}
 	for _, p := range proofs {
 		spec := trustEvidenceSpec{ID: p.ID, Proven: len(p.ProvenBy) > 0, Justified: p.Reason}
 		for _, by := range p.ProvenBy {
@@ -332,7 +350,12 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 	if err != nil {
 		return trustEvidence{}, fmt.Errorf("trust evidence: write evidence.json: %w; rerun %s", err, rerun)
 	}
-	return trustEvidence{Dir: dir}, nil
+	if !opts.json {
+		for _, a := range awaiting {
+			_, _ = fmt.Fprintf(stdout, "awaiting reviewer approval: %s\n", a)
+		}
+	}
+	return trustEvidence{Dir: dir, AwaitingApproval: awaiting}, nil
 }
 
 // latestTrustRun returns the newest run report of feature, or an empty dir

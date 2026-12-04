@@ -873,6 +873,8 @@ What an approval can and cannot accept:
 
 Locally, `--approved-by` changes only that run's output. Agents must never pass it.
 
+A weakening from the "Can accept" column that the branch already commits does not stall local work: `check` without `--base-ref`, the pre-commit and pre-push hooks, the stop hook and `evidence` report it as a notice ending in `it is committed on this branch, so a reviewer decides it: the pull request check accepts it with --approved-by` (outcome `awaiting_approval` in JSON; `evidence` lists it as `awaiting reviewer approval`). It still blocks while its file has uncommitted changes, in `check --base-ref` (the pull request check), and whenever `CI` is set. `EVIDENCE.md` lists it under `Awaiting reviewer approval`. The pre-commit hook still blocks committing a new entry, so the user commits it and the reviewer decides it.
+
 ## Exit codes and JSON output
 
 | Outcome | Exit | Meaning |
@@ -930,6 +932,7 @@ Each violation and delivery reason has `actionable` (an agent can fix it) and `n
 | `import-syntax-unknown` | Declare the extension under `guardrails.import_syntax`, or `patterns: []` when the language has no imports. |
 | `cursor-guard-missing` | `.cursor/hooks.json` no longer runs the shell guard. Run `dev-trust on --cwd .` to put it back. |
 | `guardrails-weakened`, `baseline-growth` | Undo the change that weakened the guard, or get an approving review in CI if it is approvable. |
+| `guardrails-weakened` (notice, `awaiting_approval`) | Not a block locally: the branch commits an approvable weakening, and the pull request check decides it with `--approved-by`. Keep working. |
 | `e2e-test-changed` | Restore the test, or add an entry to `.dev-trust/test-changes.yaml` naming the spec. |
 | `skill-unproven` | Run the `dev-trust eval` command the message gives. |
 | `skill-unevaluated` (notice) | Not a block: the skill was recorded while `eval.mode` was off. Prove it with the `--full` command it gives when the tokens are worth it. |
