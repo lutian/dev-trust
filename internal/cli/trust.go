@@ -32,7 +32,7 @@ USAGE
   dev-trust env up --cwd <project-root> --feature <name> [--json]
   dev-trust env down --cwd <project-root> --feature <name>
   dev-trust run --cwd <project-root> --feature <name> [--changed]
-               [--base-ref <ref>] [--json]
+               [--fresh] [--base-ref <ref>] [--json]
   dev-trust kit list [--cwd <project-root>] [--json]
   dev-trust kit show <stack>
   dev-trust kit save <stack> --cwd <project-root> --driver <name>
@@ -279,6 +279,13 @@ OPTIONS
                         flow file or definition changed; every driver when there
                         is no feature map or the base is unknown. The delivery
                         gate requires the same drivers
+  --fresh               Run every selected driver again. Without it, run reuses
+                        a driver's newest earlier passing result of the same
+                        feature (REUSED in the output, artifacts copied into
+                        the new run) when that run tested a commit of HEAD's
+                        history without uncommitted changes, its artifacts are
+                        intact, and the change since that commit does not
+                        affect the driver by the --changed rule
   --json                Print one JSON object with an outcome field: check
                         (dev-trust.check/v1), run (dev-trust.run/v1; with
                         nothing to run, the base and the empty driver list),
@@ -353,7 +360,7 @@ features or drivers, moving a feature with its files and removing a feature
 whose files are gone pass.
 `
 
-const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--approved-by <login>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> [--json] | dev-trust run --cwd <project-root> --feature <name> [--changed] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] [--approved-by <login>] | dev-trust verify --cwd <project-root> [--json] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
+const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--approved-by <login>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> [--json] | dev-trust run --cwd <project-root> --feature <name> [--changed] [--fresh] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] [--approved-by <login>] | dev-trust verify --cwd <project-root> [--json] | dev-trust pr --cwd <project-root> ... | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
 
 type trustOptions struct {
 	json    bool
@@ -363,6 +370,9 @@ type trustOptions struct {
 	feature string
 	// changed limits run to the drivers the change affects.
 	changed bool
+	// fresh makes run rerun every selected driver instead of reusing
+	// earlier passing results.
+	fresh bool
 	// trackedOnly limits check to committed files (pre-push: untracked
 	// files are not part of the push).
 	trackedOnly bool
@@ -394,6 +404,8 @@ func parseTrustOptions(command string, rest []string) (trustOptions, bool) {
 			i++
 		case command == "run" && rest[i] == "--changed" && !opts.changed:
 			opts.changed = true
+		case command == "run" && rest[i] == "--fresh" && !opts.fresh:
+			opts.fresh = true
 		case command == "baseline" && rest[i] == "--tighten" && !opts.tighten:
 			opts.tighten = true
 		case command == "run" && rest[i] == "--feature" && opts.feature == "" && i+1 < len(rest) && trust.ValidFeatureName(rest[i+1]):

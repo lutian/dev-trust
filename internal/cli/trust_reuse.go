@@ -1,0 +1,175 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/lutian/dev-trust/internal/trust"
+)
+
+// trustReusable is a passing result of an earlier run that still proves the
+// current tree: nothing the driver depends on changed since Commit.
+type trustReusable struct {
+	Result trust.DriverResult
+	RunDir string
+	Commit string
+}
+
+// trustReusableResults returns, by driver name, the earlier passing results
+// of feature that run can reuse instead of running the driver again. Only
+// the newest earlier result of each driver counts, so a newer failure is
+// never hidden by an older pass. A result is reusable when its run tested a
+// commit of HEAD's history without uncommitted changes, its artifacts still
+// match its manifest, and the change from that commit to the current tree
+// does not affect the driver by the rule --changed uses.
+func trustReusableResults(root string, cfg trust.Config, feature string, drivers []trust.DriverSpec) map[string]trustReusable {
+	reusable := map[string]trustReusable{}
+	state, err := trustStateDir(root)
+	if err != nil {
+		return reusable
+	}
+	runsDir := filepath.Join(state, "runs", feature)
+	entries, err := os.ReadDir(runsDir)
+	if err != nil {
+		return reusable
+	}
+	var names []string
+	for _, e := range entries {
+		if _, err := time.Parse(trustRunTimeLayout, e.Name()); e.IsDir() && err == nil {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	pending := map[string]trust.DriverSpec{}
+	for _, spec := range drivers {
+		pending[spec.Name] = spec
+	}
+	affectedSince := map[string]map[string]bool{}
+	for _, name := range names {
+		if len(pending) == 0 {
+			break
+		}
+		dir := filepath.Join(runsDir, name)
+		content, err := os.ReadFile(filepath.Join(dir, "report.json"))
+		if err != nil {
+			continue
+		}
+		var run trustRunReport
+		if err := json.Unmarshal(content, &run); err != nil {
+			continue
+		}
+		var candidates []trust.DriverResult
+		for _, r := range run.Results {
+			if _, wanted := pending[r.Name]; wanted {
+				candidates = append(candidates, r)
+			}
+		}
+		if len(candidates) == 0 {
+			continue
+		}
+		reliable := run.Commit != "" && !run.Dirty && run.Manifest != nil && len(trustManifestGaps(run, dir, "")) == 0 &&
+			exec.Command("git", "-C", root, "merge-base", "--is-ancestor", run.Commit, "HEAD").Run() == nil
+		var affected map[string]bool
+		if reliable {
+			cached, seen := affectedSince[run.Commit]
+			if !seen {
+				cached = trustAffectedSince(root, cfg, run.Commit)
+				affectedSince[run.Commit] = cached
+			}
+			affected = cached
+		}
+		for _, r := range candidates {
+			spec := pending[r.Name]
+			delete(pending, r.Name)
+			if !reliable || affected == nil || affected[r.Name] || !r.Passed || r.Interrupted || r.Kind != spec.Kind {
+				continue
+			}
+			reusable[r.Name] = trustReusable{Result: r, RunDir: dir, Commit: run.Commit}
+		}
+	}
+	return reusable
+}
+
+// trustAffectedSince names the drivers the change from commit to the
+// current tree affects, or returns nil when the change cannot be measured.
+func trustAffectedSince(root string, cfg trust.Config, commit string) map[string]bool {
+	scope, err := trustChangeScope(root, cfg, commit)
+	if err != nil || !scope.Scoped {
+		return nil
+	}
+	affected := map[string]bool{}
+	for _, spec := range scope.Drivers {
+		affected[spec.Name] = true
+	}
+	return affected
+}
+
+// trustReuseResult copies the reused result's artifacts into runDir, so the
+// new run holds every file its manifest records, and marks where the result
+// came from. A result reused before keeps the run and commit it first ran in.
+func trustReuseResult(reuse trustReusable, runDir string) (trust.DriverResult, error) {
+	result := reuse.Result
+	result.Artifacts = nil
+	for _, artifact := range reuse.Result.Artifacts {
+		rel, err := filepath.Rel(reuse.RunDir, artifact)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			result.Artifacts = append(result.Artifacts, artifact)
+			continue
+		}
+		target := filepath.Join(runDir, rel)
+		if err := copyTrustArtifact(artifact, target); err != nil {
+			return trust.DriverResult{}, fmt.Errorf("copy %s: %w", artifact, err)
+		}
+		result.Artifacts = append(result.Artifacts, target)
+	}
+	if result.Artifacts == nil {
+		result.Artifacts = []string{}
+	}
+	if result.ReusedFrom == "" {
+		result.ReusedFrom, result.ReusedCommit = filepath.Base(reuse.RunDir), reuse.Commit
+	}
+	return result, nil
+}
+
+func copyTrustArtifact(source, target string) error {
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return filepath.Walk(source, func(p string, fi os.FileInfo, err error) error {
+			if err != nil || fi.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(source, p)
+			if err != nil {
+				return err
+			}
+			return copyTrustArtifact(p, filepath.Join(target, rel))
+		})
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}

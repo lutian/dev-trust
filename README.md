@@ -571,6 +571,8 @@ artifacts: /path/to/project/.git/dev-trust/runs/greet/20261203T125504.029855094Z
 
 `--changed` runs only the drivers the feature map links to the features whose files changed since the branch left the default branch, plus drivers whose flow or definition changed. With no feature map or an unknown base, it runs every driver. Without `--changed`, `run` runs every driver.
 
+`run` does not repeat a driver whose proof still holds. When an earlier run of the same feature passed that driver at a commit in HEAD's history, without uncommitted changes and with its artifacts intact, and the change since that commit does not affect the driver (the same rule as `--changed`), `run` prints `REUSED <driver> (<kind>) from <commit>` and copies that result and its artifacts into the new run. So a commit that touches only a skill, a doc or another feature's files costs no rerun, and after a failure only the failed and affected drivers run again. Only the newest earlier result of a driver counts, so an older pass never hides a newer failure. The evidence marks such a driver `PASS (reused from <commit>)`. `--fresh` runs every selected driver again. CI starts without earlier runs, so it runs every selected driver.
+
 ### 5. Build the evidence
 
 ```bash

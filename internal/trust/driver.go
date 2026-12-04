@@ -243,6 +243,11 @@ type DriverResult struct {
 	// Interrupted marks the driver an interrupt (Ctrl-C) cut; its failure
 	// says nothing about the code.
 	Interrupted bool `json:"interrupted,omitempty"`
+	// ReusedFrom and ReusedCommit name the earlier run (its directory) and
+	// the commit it tested when this passing result was reused because
+	// nothing the driver depends on changed since that commit.
+	ReusedFrom   string `json:"reused_from,omitempty"`
+	ReusedCommit string `json:"reused_commit,omitempty"`
 }
 
 // Driver drives the application the way a person would and reports whether

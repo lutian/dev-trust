@@ -479,7 +479,11 @@ func renderTrustEvidence(feature, commit, specRel string, proofs []trust.SpecPro
 			sort.Strings(picked)
 			name += " (scenario " + strings.Join(picked, ", ") + ")"
 		}
-		w("| %s | %s | PASS | %.1fs |", name, r.Kind, r.Seconds)
+		result := "PASS"
+		if r.ReusedCommit != "" {
+			result = fmt.Sprintf("PASS (reused from %s)", shortCommit(r.ReusedCommit))
+		}
+		w("| %s | %s | %s | %.1fs |", name, r.Kind, result, r.Seconds)
 	}
 	w("")
 	w("## Run manifest")

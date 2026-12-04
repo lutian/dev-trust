@@ -447,11 +447,27 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 	if err := writeUnfinished(); err != nil {
 		return fmt.Errorf("trust run: write report: %w; rerun '%s'", err, rerun)
 	}
+	reusable := map[string]trustReusable{}
+	if !opts.fresh {
+		reusable = trustReusableResults(root, cfg, feature, drivers)
+	}
 	interrupted := false
 	for _, spec := range drivers {
 		if ctx.Err() != nil {
 			interrupted = true
 			break
+		}
+		if reuse, found := reusable[spec.Name]; found {
+			if result, err := trustReuseResult(reuse, artifacts); err == nil {
+				report.Results = append(report.Results, result)
+				if err := writeUnfinished(); err != nil {
+					return fmt.Errorf("trust run: write report: %w; rerun '%s'", err, rerun)
+				}
+				if !jsonOutput {
+					_, _ = fmt.Fprintf(stdout, "REUSED %s (%s) from %s\n", result.Name, result.Kind, shortCommit(result.ReusedCommit))
+				}
+				continue
+			}
 		}
 		var result trust.DriverResult
 		scenariosFailed := false
