@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -98,10 +99,12 @@ func trustReusableResults(root string, cfg trust.Config, feature string, drivers
 }
 
 // trustAffectedSince names the drivers the change from commit to the
-// current tree affects, or returns nil when the change cannot be measured.
+// current tree affects, or returns nil when every driver must run again: the
+// change cannot be measured, or it touches a file that can change any
+// driver's behavior (see trustChangeIsMapped).
 func trustAffectedSince(root string, cfg trust.Config, commit string) map[string]bool {
 	scope, err := trustChangeScope(root, cfg, commit)
-	if err != nil || !scope.Scoped {
+	if err != nil || !scope.Scoped || !trustChangeIsMapped(root, cfg, commit, scope) {
 		return nil
 	}
 	affected := map[string]bool{}
@@ -172,4 +175,44 @@ func copyTrustArtifact(source, target string) error {
 		return err
 	}
 	return out.Close()
+}
+
+// trustChangeIsMapped reports whether every file changed since commit either
+// lies in a feature path of the map now or at commit, which AffectedDrivers
+// measures per driver, or cannot change what a driver does: a Markdown file
+// (docs, specs, skills), dev-trust's bookkeeping files, or trust.yaml when
+// only sections that do not run drivers changed. Any other file (shared code
+// outside the map, go.mod, a lockfile, a Dockerfile, a stub recording) may
+// change any driver, so reuse stops.
+func trustChangeIsMapped(root string, cfg trust.Config, commit string, scope trustScope) bool {
+	inert := map[string]bool{
+		trust.BaselineRelPath:      true,
+		trust.UnprovenSpecsRelPath: true,
+		trust.TestChangesRelPath:   true,
+		trust.EvalResumeRelPath:    true,
+	}
+	for _, rel := range []string{cfg.FeatureMap, cfg.Architecture} {
+		if rel != "" {
+			inert[path.Clean(rel)] = true
+		}
+	}
+	for _, file := range scope.Changed {
+		switch {
+		case scope.FeatureMap.CoversFile(file) || scope.BaseFeatureMap.CoversFile(file):
+		case inert[file] || strings.HasPrefix(file, trust.EvalRecordsRelPath+"/"):
+		case strings.EqualFold(path.Ext(file), ".md") || strings.EqualFold(path.Ext(file), ".mdx"):
+		case file == trust.ConfigRelPath:
+			content, err := gitOutput(root, "show", commit+":"+trust.ConfigRelPath)
+			if err != nil {
+				return false
+			}
+			before, err := trust.ParseConfig([]byte(content))
+			if err != nil || !trust.RunSettingsEqual(before, cfg) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

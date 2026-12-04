@@ -85,3 +85,30 @@ func matchesFeaturePath(file string, globs []string) bool {
 	}
 	return false
 }
+
+// CoversFile reports whether a feature of the map lists file in its paths.
+// A nil map covers nothing.
+func (m *FeatureMap) CoversFile(file string) bool {
+	if m == nil {
+		return false
+	}
+	for _, f := range m.Features {
+		if matchesFeaturePath(file, f.Paths) {
+			return true
+		}
+	}
+	return false
+}
+
+// RunSettingsEqual reports whether a and b run drivers the same way. It
+// ignores the driver list, which AffectedDrivers compares driver by driver,
+// and the sections only check and eval read: mode, guardrails, the
+// architecture, E2E test globs, skill evals and eval settings.
+func RunSettingsEqual(a, b Config) bool {
+	strip := func(c Config) Config {
+		c.Version, c.Mode, c.Guardrails, c.Drivers = 0, "", Guardrails{}, nil
+		c.Architecture, c.E2ETests, c.SkillEvals, c.Eval = "", nil, nil, EvalSettings{}
+		return c
+	}
+	return reflect.DeepEqual(strip(a), strip(b))
+}

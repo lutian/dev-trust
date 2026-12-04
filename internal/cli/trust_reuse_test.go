@@ -211,3 +211,55 @@ func TestTrustHelpDocumentsFresh(t *testing.T) {
 		t.Fatalf("usage or help does not mention --fresh")
 	}
 }
+
+// S7: a file no feature path covers (shared code, go.mod, a lockfile) can
+// change any driver's behavior, so it makes every driver run again.
+func TestTrustRunRerunsEveryDriverWhenAnUnmappedFileChanged(t *testing.T) {
+	root, _ := reuseProject(t)
+	trustRunOK(t, "--cwd", root, "--feature", "ci")
+	writeProjectFile(t, root, "shared/config.txt", "bad\n")
+	commitAll(t, root, "shared config")
+	out := trustRunOK(t, "--cwd", root, "--feature", "ci")
+	if strings.Contains(out, "REUSED") || !strings.Contains(out, "PASS alpha") || !strings.Contains(out, "PASS beta") {
+		t.Fatalf("plain run output:\n%s", out)
+	}
+}
+
+// S7: Markdown files (docs, specs, skills) and dev-trust's own bookkeeping
+// files cannot change what a driver does, so they keep the reuse.
+func TestTrustRunKeepsReuseForMarkdownAndBookkeepingFiles(t *testing.T) {
+	root, _ := reuseProject(t)
+	first := gitRun(t, root, "rev-parse", "HEAD")
+	trustRunOK(t, "--cwd", root, "--feature", "ci")
+	writeProjectFile(t, root, ".claude/skills/flows/SKILL.md", "lesson\n")
+	writeProjectFile(t, root, "odd/tasks/x.md", "- S1 — x\n")
+	writeProjectFile(t, root, trust.UnprovenSpecsRelPath, "version: 1\nspecs: []\n")
+	commitAll(t, root, "docs and bookkeeping")
+	out := trustRunOK(t, "--cwd", root, "--feature", "ci")
+	if !strings.Contains(out, "REUSED alpha (command) from "+shortCommit(first)) || !strings.Contains(out, "REUSED beta (command) from "+shortCommit(first)) {
+		t.Fatalf("output:\n%s", out)
+	}
+}
+
+// S7: trust.yaml sections that do not change how drivers run (skill_evals,
+// eval, guardrails) keep the reuse; the environment section does not.
+func TestTrustRunReuseFollowsWhichTrustYAMLSectionChanged(t *testing.T) {
+	root, failFlag := reuseProject(t)
+	trustRunOK(t, "--cwd", root, "--feature", "ci")
+	base := "version: 1\nenabled: true\nfeature_map: .dev-trust/feature-map.yaml\ndrivers:\n  - name: alpha\n    kind: command\n    run: [sh, -c, \"exit 0\"]\n  - name: beta\n    kind: command\n    run: [sh, -c, \"test ! -f " + failFlag + "\"]\n"
+	writeProjectFile(t, root, trust.ConfigRelPath, base+"eval:\n  mode: off\n")
+	commitAll(t, root, "eval settings")
+	out := trustRunOK(t, "--cwd", root, "--feature", "ci")
+	if !strings.Contains(out, "REUSED alpha") || !strings.Contains(out, "REUSED beta") {
+		t.Fatalf("eval-only change output:\n%s", out)
+	}
+	evalOnly := gitRun(t, root, "rev-parse", "HEAD")
+	writeProjectFile(t, root, trust.ConfigRelPath, base+"eval:\n  mode: off\nenvironment:\n  compose: compose.yaml\n")
+	cfg, _, err := trust.LoadFor(root, "rerun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if affected := trustAffectedSince(root, cfg, evalOnly); affected != nil {
+		t.Fatalf("an environment change must make every driver run, got affected %v", affected)
+	}
+}

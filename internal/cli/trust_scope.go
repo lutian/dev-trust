@@ -14,6 +14,11 @@ type trustScope struct {
 	Base    string
 	Scoped  bool
 	Drivers []trust.DriverSpec
+	// Changed lists the files changed since Base, and FeatureMap and
+	// BaseFeatureMap the map now and at Base (nil when missing), for a
+	// scoped change.
+	Changed                    []string
+	FeatureMap, BaseFeatureMap *trust.FeatureMap
 }
 
 // trustChangeScope selects the drivers the change since base affects,
@@ -68,7 +73,7 @@ func trustChangeScope(root string, cfg trust.Config, baseRef string) (trustScope
 	for _, name := range trust.AffectedDrivers(cfg, &featureMap, baseMap, baseDrivers, changed) {
 		names[name] = true
 	}
-	scope := trustScope{Base: base, Scoped: true}
+	scope := trustScope{Base: base, Scoped: true, Changed: changed, FeatureMap: &featureMap, BaseFeatureMap: baseMap}
 	for _, spec := range cfg.Drivers {
 		if names[spec.Name] {
 			scope.Drivers = append(scope.Drivers, spec)
