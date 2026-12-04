@@ -141,7 +141,11 @@ func TestRunTrustEvalWithCodexRunnerWritesPassingRecord(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake codex uses a shell script")
 	}
-	root := evalProject(t)
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\n")
+	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", "---\nname: fix-bugs\n---\nWrite the test first.\n")
+	writeProjectFile(t, root, "evals/fix-bugs.md", "Fix the off-by-one.\n")
+	commitAll(t, root, "skill")
 	binDir := t.TempDir()
 	script := `#!/bin/sh
 prompt=$(cat)
@@ -170,8 +174,25 @@ printf '%s\n' '{"type":"turn.completed"}'
 		t.Fatalf("out = %q, err = %v", out, err)
 	}
 	record, found, err := trust.ReadEvalRecord(filepath.Join(root, trust.EvalRecordsRelPath), "fix-bugs")
-	if err != nil || !found || record.Status != trust.EvalPassed {
-		t.Fatalf("record = %#v, found = %v, err = %v", record, found, err)
+	if err != nil || !found || record.Status != trust.EvalPassed || strings.Join(record.Models, ",") != "gpt-6-luna,gpt-6.1-terra,gpt-6.2-sol" {
+		t.Fatalf("record = %#v, found = %v, err = %v; want the codex default trio", record, found, err)
+	}
+}
+
+func TestRunTrustEvalRefusesAModelOfAnotherProvider(t *testing.T) {
+	root := newTrustGitRoot(t)
+	enableTrust(t, root, "version: 1\nenabled: true\neval:\n  models: [haiku, sonnet, gpt-6.2-sol]\n")
+	writeProjectFile(t, root, "skills/fix-bugs/SKILL.md", "---\nname: fix-bugs\n---\nWrite the test first.\n")
+	writeProjectFile(t, root, "evals/fix-bugs.md", "Fix the off-by-one.\n")
+	commitAll(t, root, "skill")
+
+	_, err := runTrustCapture("eval", "--cwd", root, "--skill", "skills/fix-bugs", "--task", "evals/fix-bugs.md", "--agent", "claude-code")
+
+	if err == nil || !strings.Contains(err.Error(), `eval.models: "gpt-6.2-sol" is not a claude-code model; claude-code evals run haiku, sonnet or opus`) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, found, _ := trust.ReadEvalRecord(filepath.Join(root, trust.EvalRecordsRelPath), "fix-bugs"); found {
+		t.Fatal("a refused eval wrote a record")
 	}
 }
 

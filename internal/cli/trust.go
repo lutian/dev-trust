@@ -199,7 +199,10 @@ COMMANDS
             --task with executable checks, a fresh exam every iteration; 3
             candidates, one per distinct model in eval.models of
             .dev-trust/trust.yaml (eval.agent is the command template, {model}
-            the model), do the task with the skill in their own clones with an
+            the model; empty uses the agent's trio: claude-code haiku, sonnet,
+            opus; codex gpt-6-luna, gpt-6.1-terra, gpt-6.2-sol; cursor
+            composer-2.5, cursor-grok-4.6-high, grok-4.7-high; a model of
+            another provider is refused), do the task with the skill in their own clones with an
             empty HOME; a criterion passes only when its check exits 0, a judge
             scores 0-10 capped by the checks, and the coordinator revises the
             skill, for up to 3 iterations (--iterations). Passes only when all

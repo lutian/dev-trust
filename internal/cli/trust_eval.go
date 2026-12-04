@@ -16,7 +16,7 @@ import (
 	"github.com/lutian/dev-trust/internal/trust"
 )
 
-const trustEvalUsage = "usage: dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> [--iterations 1-3] [--agent claude-code|cursor|codex] [--json] | dev-trust eval --cwd <project-root> --resume [--json]; three candidates run the models in eval.models of .dev-trust/trust.yaml (eval.agent is the command template, {model} the model)"
+const trustEvalUsage = "usage: dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> [--iterations 1-3] [--agent claude-code|cursor|codex] [--json] | dev-trust eval --cwd <project-root> --resume [--json]; models: eval.models or the agent's trio"
 
 const trustEvalSchema = "dev-trust.eval-result/v1"
 
@@ -215,10 +215,6 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 	if err != nil {
 		return trust.EvalReport{}, err
 	}
-	if err := cfg.Eval.RequireModels(); err != nil {
-		return trust.EvalReport{}, fmt.Errorf("trust eval: %w; then rerun %s", err, rerun)
-	}
-	opts.models = cfg.Eval.Models
 	skillTasks := map[string]string{}
 	for _, e := range cfg.SkillEvals {
 		skillTasks[path.Clean(e.Skill)] = inRoot(e.Task)
@@ -234,6 +230,14 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 	} else if runner, err = selectTrustEvalRunner(opts.agent, os.Getenv("CURSOR_AGENT"), os.Getenv("CODEX_THREAD_ID"), trustAgents); err != nil {
 		return trust.EvalReport{}, err
 	}
+	settings, err := cfg.Eval.ForProvider(trustEvalProvider(runner))
+	if err != nil {
+		return trust.EvalReport{}, fmt.Errorf("trust eval: %w; then rerun %s", err, rerun)
+	}
+	if err := settings.RequireModels(); err != nil {
+		return trust.EvalReport{}, fmt.Errorf("trust eval: %w; then rerun %s", err, rerun)
+	}
+	opts.models = settings.Models
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	name := filepath.Base(inRoot(opts.skill))
@@ -241,7 +245,7 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 	_, _ = fmt.Fprintf(stdout, "trust eval: %s with %s (%s), up to %s\n", name, plural(candidates, "candidate"), strings.Join(opts.models, ", "), plural(opts.iterations, "iteration"))
 	report, err := trust.RunEval(ctx, trust.EvalRequest{
 		Root: root, Skill: inRoot(opts.skill), Task: inRoot(opts.task),
-		Candidates: candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: cfg.Eval.CoordinatorModel(), Models: opts.models, SkillTasks: skillTasks,
+		Candidates: candidates, Iterations: opts.iterations, RecordDir: filepath.Join(root, filepath.FromSlash(trust.EvalRecordsRelPath)), Model: settings.CoordinatorModel(), Models: opts.models, SkillTasks: skillTasks,
 	}, runner)
 	if err != nil {
 		return trust.EvalReport{}, fmt.Errorf("trust eval: %w; rerun %s", err, rerun)
@@ -286,6 +290,20 @@ func evalTrustSkill(opts *trustEvalOptions, stdout io.Writer) (trust.EvalReport,
 		_, _ = fmt.Fprintf(stdout, "%s\n", report.Detail)
 		return report, withOutcome(trust.OutcomeNeedsDecision, fmt.Errorf("trust eval: %s needs your decision: it still failed after %s; change the skill or the task and rerun %s", name, plural(report.Iterations, "iteration"), rerun))
 	}
+}
+
+// trustEvalProvider is the provider whose models a built-in runner runs;
+// any other runner (a custom eval.agent template, a test fake) has none.
+func trustEvalProvider(runner trust.AgentRunner) trust.EvalProvider {
+	switch runner.(type) {
+	case *trust.ClaudeRunner:
+		return trust.ProviderClaudeCode
+	case *trust.CodexRunner:
+		return trust.ProviderCodex
+	case *trust.CursorRunner:
+		return trust.ProviderCursor
+	}
+	return ""
 }
 
 // selectTrustEvalRunner uses the current agent when the caller did not select

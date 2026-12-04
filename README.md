@@ -506,7 +506,7 @@ skill_evals:
     task: evals/trim-input.md       # the task the candidates do
 eval:
   agent: [claude, -p, --model, "{model}"]   # optional; must contain {model}
-  models: [haiku, sonnet, opus]             # exactly 3 distinct models
+  models: [haiku, sonnet, opus]             # 3 distinct models; default: the agent's trio
   coordinator: sonnet                       # writes exams, judges; default: last model
   limit_patterns: ["usage limit reached"]   # output that means "usage ran out"
 ```
@@ -654,6 +654,16 @@ How it works:
 | paused | 3 | The usage limit was hit. Rerun `dev-trust eval --cwd . --resume` after it resets; the same exam continues. |
 | needs_decision | 4 | It still failed after the last iteration. A person decides. |
 
+The models belong to the agent that runs the eval. Leave `eval.models` empty to use its trio, or list 3 of its models:
+
+| Agent | Allowed models | Default trio (the last one is the coordinator) |
+|-------|----------------|-----------------------------------------------|
+| `claude-code` | haiku, sonnet, opus (`claude-opus-…` IDs too) | `haiku, sonnet, opus` |
+| `codex` | gpt-6, gpt-6.1, gpt-6.2 in terra, luna or sol (`gpt-6.1-terra-high`…) | `gpt-6-luna, gpt-6.1-terra, gpt-6.2-sol` |
+| `cursor` | grok 4.6, grok 4.7, composer 2.5 (`cursor-grok-4.6-…`, `grok-4.7-…`, `composer-2.5…`) | `composer-2.5, cursor-grok-4.6-high, grok-4.7-high` |
+
+A model or coordinator of another provider is refused before any agent runs. A custom `eval.agent` template has no provider: list its 3 models yourself.
+
 Scores, checks and transcripts with their SHA-256 go to `.dev-trust/evals/<skill>/report.json` and `EVIDENCE.md`. It runs `claude` headless by default; `--agent codex` uses `codex exec`, and `--agent cursor` uses `cursor-agent`. A new skill that does the same job as an existing one is merged into it. Candidates run shell commands as your user: evaluate only skills you trust.
 
 ## CI gate
@@ -759,7 +769,8 @@ Each violation and delivery reason has `actionable` (an agent can fix it) and `n
 | `guardrails-weakened`, `baseline-growth` | Undo the change that weakened the guard, or get an approving review in CI if it is approvable. |
 | `e2e-test-changed` | Restore the test, or add an entry to `.dev-trust/test-changes.yaml` naming the spec. |
 | `skill-unproven` | Run the `dev-trust eval` command the message gives. |
-| `the eval needs 3 candidates on 3 distinct models` | Set `eval.models` to 3 distinct models. |
+| `the eval needs 3 candidates on 3 distinct models` | Set `eval.models` to 3 distinct models, or remove it to use the agent's trio. |
+| `eval.models: "…" is not a <agent> model` | List models of the agent that runs the eval, or remove `eval.models` to use its trio. |
 | `secret`, `credential-file` | Remove it, read it from the environment, and rotate it. |
 | `proof-missing` | Follow its `next`: usually `run --changed`, then `evidence`. |
 | `proof-changed` | Rerun the driver; never edit run artifacts. |
