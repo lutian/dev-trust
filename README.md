@@ -19,11 +19,12 @@ dev-trust on --cwd /path/to/your/project
 6. [Configuration: `.dev-trust/trust.yaml`](#configuration-dev-trusttrustyaml)
 7. [Daily workflow for one task](#daily-workflow-for-one-task)
 8. [Skill evals](#skill-evals) (the eval loop is off by default; how to turn it on and off)
-9. [CI gate](#ci-gate)
-10. [Exit codes and JSON output](#exit-codes-and-json-output)
-11. [Limits and security notes](#limits-and-security-notes)
-12. [Troubleshooting](#troubleshooting)
-13. [Uninstall](#uninstall)
+9. [Eval observability and metrics](#eval-observability-and-metrics) (tokens, models and cost of every round)
+10. [CI gate](#ci-gate)
+11. [Exit codes and JSON output](#exit-codes-and-json-output)
+12. [Limits and security notes](#limits-and-security-notes)
+13. [Troubleshooting](#troubleshooting)
+14. [Uninstall](#uninstall)
 
 ## Why dev-trust
 
@@ -745,16 +746,86 @@ A model or coordinator of another provider is refused before any agent runs. A c
 
 ### Tokens and models of every run
 
-Every agent run is metered: role (dedupe, merge, exam, candidate, judge, revise), iteration, task, candidate, model, status, tokens (input, output, cache read, cache write) and cost when the agent reports it (Claude Code does; Codex and Cursor report tokens only; a custom `eval.agent` reports nothing). `eval` prints the tokens and models of every iteration and the total:
-
-```text
-trust eval: usage iteration 1: 696 tokens in 6 calls (opus, haiku, sonnet)
-trust eval: usage total: 1276 tokens (input 1100, output 110, cache read 55, cache write 11) in 11 calls, $0.11 reported
-```
-
-`report.json` keeps every call under `calls` and the totals under `usage`; `EVIDENCE.md` has a "Token usage" table per iteration and per call; `eval --json` carries `usage`.
+Every agent run of the loop is metered. See [Eval observability and metrics](#eval-observability-and-metrics).
 
 Scores, checks and transcripts with their SHA-256 go to `.dev-trust/evals/<skill>/report.json` and `EVIDENCE.md`. It runs `claude` headless by default; `--agent codex` uses `codex exec`, and `--agent cursor` uses `cursor-agent`. A new skill that does the same job as an existing one is merged into it. Candidates run shell commands as your user: evaluate only skills you trust.
+
+## Eval observability and metrics
+
+Every agent run of the eval loop is recorded, so you know what each round cost and which models ran it. With the loop off, nothing runs and nothing is spent, so there is nothing to meter.
+
+### What is recorded per run
+
+| Field | Meaning |
+|-------|---------|
+| `iteration` | The round: `0` is the setup (dedupe, merge), then `1` to `3` |
+| `role` | `dedupe`, `merge`, `exam` (coordinator writes the exam), `candidate`, `judge`, `revise` |
+| `task` | The task file the run worked on (empty for `revise`) |
+| `candidate` | The candidate's number, 1 to 3; absent for the coordinator's roles |
+| `model` | The model that ran |
+| `status` | `done`, `failed` or `limited` |
+| `tokens` | `input` (uncached), `output`, `cache_read`, `cache_write` |
+| `total_tokens` | The sum of the four, what the budget counts |
+| `cost_usd` | The cost in dollars, only when the agent reports it |
+| `usage_reported` | `false` when the agent did not report its usage (counted as 0) |
+
+What each agent reports:
+
+| Agent | Tokens | Cost |
+|-------|--------|------|
+| Claude Code | yes, every model the run used | yes (`total_cost_usd`) |
+| Codex | yes (`turn.completed`) | no |
+| Cursor | yes | no |
+| Custom `eval.agent` template | no | no |
+
+### Where to see it
+
+**1. In the terminal, at the end of every `eval`**, even one that failed, paused or needs a decision:
+
+```text
+trust eval: usage setup: 2140 tokens in 1 call (opus)
+trust eval: usage iteration 1: 1840211 tokens in 6 calls (opus, haiku, sonnet)
+trust eval: usage iteration 2: 1512090 tokens in 5 calls (opus, haiku, sonnet)
+trust eval: usage total: 3354441 tokens (input 41230, output 98211, cache read 3010440, cache write 204560) in 12 calls, $4.87 reported
+```
+
+**2. In `.dev-trust/evals/<skill>/report.json`**, written when the eval passes, pauses inside the iterations, or needs a decision. `calls` lists every run and `usage` holds the totals:
+
+```json
+{
+  "calls": [
+    {"iteration": 1, "role": "exam", "task": "evals/trim-input.md", "model": "opus", "status": "done",
+     "tokens": {"input": 3120, "output": 2210, "cache_read": 40110, "cache_write": 9800},
+     "total_tokens": 55240, "cost_usd": 0.21, "usage_reported": true},
+    {"iteration": 1, "role": "candidate", "task": "evals/trim-input.md", "candidate": 1, "model": "haiku", "...": "..."}
+  ],
+  "usage": {
+    "calls": 12, "total_tokens": 3354441, "cost_usd": 4.87,
+    "tokens": {"input": 41230, "output": 98211, "cache_read": 3010440, "cache_write": 204560},
+    "iterations": [
+      {"iteration": 1, "calls": 6, "models": ["opus", "haiku", "sonnet"], "total_tokens": 1840211, "cost_usd": 2.61, "tokens": {"...": 0}}
+    ]
+  }
+}
+```
+
+**3. In `.dev-trust/evals/<skill>/EVIDENCE.md`**, under "Token usage": one table per iteration (calls, models, tokens, input, output, cache, cost) and one row per call (iteration, role, task, candidate, model, status, tokens, cost). It is committed with the skill, so the cost of a proof shows up in the pull request.
+
+**4. In `dev-trust eval --json`**, in the `usage` field (the same shape as `usage` in `report.json`), for scripts and CI.
+
+**5. In a paused eval's record**, `.dev-trust/evals/<skill>.json`: `calls` keeps the runs already paid for (the budget keeps counting them on resume), and `budget_spent: true` says the budget, not the usage limit, paused it.
+
+### Querying the metrics
+
+```bash
+R=.dev-trust/evals/trim-input/report.json
+jq '.usage.total_tokens, .usage.cost_usd' $R                                   # total of the eval
+jq -r '.usage.iterations[] | "\(.iteration): \(.total_tokens) tokens, \(.models|join(", "))"' $R   # per round
+jq -r '.calls | group_by(.model)[] | "\(.[0].model): \(map(.total_tokens)|add)"' $R              # per model
+jq -r '.calls | group_by(.role)[] | "\(.[0].role): \(map(.total_tokens)|add)"' $R                # per role
+```
+
+Use the totals to size `eval.budget_tokens`: a budget a little above the total of a typical passing eval stops a runaway one without blocking the normal ones.
 
 ## CI gate
 
