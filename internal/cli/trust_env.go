@@ -387,24 +387,9 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 			return nil
 		}
 	}
-	state := trustEnvState{Feature: feature, Ports: map[string]string{}}
-	if cfg.Environment.Defined() {
-		current, up, err := readTrustEnvState(root, feature)
-		if err != nil {
-			return err
-		}
-		if !up {
-			return fmt.Errorf("trust run: the %s environment is not up; run 'dev-trust env up --cwd %s --feature %s' first, then rerun '%s'", feature, root, feature, rerun)
-		}
-		state = current
-		if err := ensureTrustEnvCurrent(context.Background(), root, &state, stdout, rerun); err != nil {
-			return err
-		}
-	}
-	env := map[string]string{}
-	for _, kv := range trustEnvVars(state) {
-		key, value, _ := strings.Cut(kv, "=")
-		env[key] = value
+	state, err := trustDriverEnvironment(context.Background(), root, feature, cfg, stdout, "run", rerun)
+	if err != nil {
+		return err
 	}
 	stateDir, err := trustStateDir(root)
 	if err != nil {
@@ -430,22 +415,8 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		report.Branch = strings.TrimSpace(branch)
 	}
 	failed := 0
-	// Drivers run in their own process groups, so the terminal's Ctrl-C does
-	// not reach them; forward it by cancelling their context.
-	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stopSignals := trustDriverContext()
 	defer stopSignals()
-	// After the first interrupt, restore the default handling so a second
-	// Ctrl-C stops dev-trust even while a driver is still cleaning up.
-	go func() {
-		<-ctx.Done()
-		stopSignals()
-	}()
-	scenariosFor := func(ctx context.Context, spec trust.DriverSpec) error {
-		if !trustUsesScenarios(cfg) {
-			return nil
-		}
-		return selectTrustScenarios(ctx, root, feature, cfg, state.Ports, spec.Scenarios)
-	}
 	// Until the run ends, the report on disk says it did not finish, so a
 	// run that is killed still records the drivers that failed before.
 	writeUnfinished := func() error {
@@ -485,20 +456,7 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 				continue
 			}
 		}
-		var result trust.DriverResult
-		scenariosFailed := false
-		if err := scenariosFor(ctx, spec); err != nil {
-			scenariosFailed = true
-			result = trust.DriverResult{Name: spec.Name, Kind: spec.Kind, Detail: err.Error(), Scenarios: spec.Scenarios}
-		} else {
-			result = trust.RunDriver(ctx, trust.RunRequest{Root: root, ArtifactDir: artifacts, Env: env, Spec: spec})
-			result.Scenarios = spec.Scenarios
-		}
-		// Drivers mark the step an interrupt cut themselves; only the stub
-		// scenario selection is judged here.
-		if scenariosFailed && ctx.Err() != nil {
-			result.Interrupted = true
-		}
+		result := runTrustDriver(ctx, root, feature, artifacts, cfg, state, spec)
 		report.Results = append(report.Results, result)
 		if !result.Passed {
 			failed++
@@ -508,11 +466,7 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 			return fmt.Errorf("trust run: write report: %w; rerun '%s'", err, rerun)
 		}
 		if !jsonOutput {
-			if result.Passed {
-				_, _ = fmt.Fprintf(stdout, "PASS %s (%s) %.1fs\n", result.Name, result.Kind, result.Seconds)
-			} else {
-				_, _ = fmt.Fprintf(stdout, "FAIL %s (%s): %s\n", result.Name, result.Kind, result.Detail)
-			}
+			printTrustDriverResult(stdout, result)
 		}
 	}
 	if trustUsesScenarios(cfg) {
@@ -546,6 +500,62 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 	return nil
 }
 
+// trustDriverEnvironment binds a driver run to the named local environment
+// and checks that its images still match the working tree.
+func trustDriverEnvironment(ctx context.Context, root, feature string, cfg trust.Config, stdout io.Writer, command, rerun string) (trustEnvState, error) {
+	if !cfg.Environment.Defined() {
+		return trustEnvState{Feature: feature, Ports: map[string]string{}}, nil
+	}
+	// Callers must validate a name before using it as an environment state path.
+	current, up, err := readTrustEnvState(root, feature)
+	if err != nil {
+		return trustEnvState{}, err
+	}
+	if !up {
+		return trustEnvState{}, fmt.Errorf("trust %s: the %s environment is not up; run 'dev-trust env up --cwd %s --feature %s' first, then rerun '%s'", command, feature, root, feature, rerun)
+	}
+	if err := ensureTrustEnvCurrent(ctx, root, &current, stdout, rerun); err != nil {
+		return trustEnvState{}, err
+	}
+	return current, nil
+}
+
+// trustDriverContext forwards the first interrupt to drivers in their own
+// process groups and restores default handling for a second interrupt.
+func trustDriverContext() (context.Context, context.CancelFunc) {
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stopSignals()
+	}()
+	return ctx, stopSignals
+}
+
+func runTrustDriver(ctx context.Context, root, feature, artifacts string, cfg trust.Config, state trustEnvState, spec trust.DriverSpec) trust.DriverResult {
+	if trustUsesScenarios(cfg) {
+		if err := selectTrustScenarios(ctx, root, feature, cfg, state.Ports, spec.Scenarios); err != nil {
+			// The driver marks interrupts itself once it has started.
+			return trust.DriverResult{Name: spec.Name, Kind: spec.Kind, Detail: err.Error(), Scenarios: spec.Scenarios, Interrupted: ctx.Err() != nil}
+		}
+	}
+	env := map[string]string{}
+	for _, kv := range trustEnvVars(state) {
+		key, value, _ := strings.Cut(kv, "=")
+		env[key] = value
+	}
+	result := trust.RunDriver(ctx, trust.RunRequest{Root: root, ArtifactDir: artifacts, Env: env, Spec: spec})
+	result.Scenarios = spec.Scenarios
+	return result
+}
+
+func printTrustDriverResult(stdout io.Writer, result trust.DriverResult) {
+	if result.Passed {
+		_, _ = fmt.Fprintf(stdout, "PASS %s (%s) %.1fs\n", result.Name, result.Kind, result.Seconds)
+	} else {
+		_, _ = fmt.Fprintf(stdout, "FAIL %s (%s): %s\n", result.Name, result.Kind, result.Detail)
+	}
+}
+
 // trustRunSkipped is what run --json prints when the change affects no
 // driver: nothing ran, against which base, and the (empty) selection.
 type trustRunSkipped struct {
@@ -558,9 +568,13 @@ type trustRunSkipped struct {
 	Results []trust.DriverResult `json:"results"`
 }
 
-// writeTrustRunReport replaces dir/report.json in one rename, so a reader
-// never sees half a report.
 func writeTrustRunReport(dir string, report trustRunReport) error {
+	return writeTrustDriverReport(dir, report)
+}
+
+// writeTrustDriverReport replaces dir/report.json in one rename, so a reader
+// never sees half a report.
+func writeTrustDriverReport(dir string, report any) error {
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return err

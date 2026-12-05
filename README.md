@@ -26,6 +26,8 @@ dev-trust on --cwd /path/to/your/project
 13. [Troubleshooting](#troubleshooting)
 14. [Uninstall](#uninstall)
 
+For QA: [Run regression flows on demand](#run-regression-flows-on-demand).
+
 ## Why dev-trust
 
 An agent can write code quickly. Without checks, it can also say "done" when the code breaks a project rule, was never run, or only passes a test written to pass. dev-trust gives a task one fixed bar: **the change is delivered only when it is good code, safe, does what the spec promises, and leaves evidence.** The evidence is the same proof that validated the work.
@@ -526,6 +528,27 @@ eval:
 ```
 
 A changed `SKILL.md` listed in `skill_evals` blocks `check` as `skill-unproven` until `dev-trust eval` records its current content: with `eval.mode` off (the default) as `unevaluated`, which passes with a `skill-unevaluated` notice; with `eval.mode: on` only a passing eval. See [Skill evals](#skill-evals). A project copy of a skill dev-trust ships is not a changed skill: the current text passes silently, and an earlier shipped version (listed in `skills/shipped-versions.txt`) passes with a `skill-outdated` notice to replace it with the copy `dev-trust on` installs, so updating dev-trust never blocks a project.
+
+## Run regression flows on demand
+
+From the project root, list the flows QA can run, then pick one by its feature-map name:
+
+```bash
+dev-trust qa --list
+dev-trust qa --feature checkout
+```
+
+The project must have dev-trust enabled and a [feature map](#feature-map-and-specs) that links each flow to its configured [drivers](#drivers). Install the tools those drivers need. If the project defines a dev-trust environment, start it before running the flow:
+
+```bash
+dev-trust env up --cwd . --feature checkout
+dev-trust qa --feature checkout
+dev-trust env down --cwd . --feature checkout
+```
+
+You can also describe the task (`dev-trust qa "purchase with a credit card"`) or run every listed flow (`dev-trust qa --all`). Text matching uses the feature map and its linked specs; if there's no match or a tie, use the exact name from `--list`. For `--all`, start each listed flow's environment first if the project defines one. Add `--cwd /path/to/project` to run from another directory.
+
+QA always runs the selected drivers fresh and does not require a clean Git tree. The command prints each result and the path to its separate QA report (typically `.git/dev-trust/qa/run-*/report.json`). Open it for driver results, recorded artifacts such as screenshots or videos, and spec coverage. A driver failure gives a nonzero exit status. QA reports do not replace the delivery run or PR evidence.
 
 ## Daily workflow for one task
 
