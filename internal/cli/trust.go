@@ -297,7 +297,9 @@ OPTIONS
                         change that
                         affects how drivers run, makes every driver run again;
                         a pass from a dirty run never hides an older one, and
-                        the drivers a killed run finished stay reusable
+                        the drivers a killed run finished stay reusable. Before
+                        its drivers, run rebuilds the environment when a
+                        compose build context changed since env up (REBUILT)
   --json                Print one JSON object with an outcome field: check
                         (dev-trust.check/v1), run (dev-trust.run/v1; with
                         nothing to run, the base and the empty driver list),

@@ -75,7 +75,10 @@ func trustReusableResults(root string, cfg trust.Config, feature string, drivers
 		if len(candidates) == 0 {
 			continue
 		}
-		reliable := run.Commit != "" && !run.Dirty && run.Manifest != nil && len(trustManifestGaps(run, dir, "")) == 0 &&
+		// A run against an environment its images were not checked for may
+		// have tested old images, so it proves nothing about its commit.
+		envChecked := !cfg.Environment.Defined() || run.EnvBuild != "" || !trustEnvBuilds(root, cfg)
+		reliable := run.Commit != "" && !run.Dirty && envChecked && run.Manifest != nil && len(trustManifestGaps(run, dir, "")) == 0 &&
 			exec.Command("git", "-C", root, "merge-base", "--is-ancestor", run.Commit, "HEAD").Run() == nil
 		var affected map[string]bool
 		if reliable {
@@ -243,4 +246,13 @@ func trustDriverFlowFile(cfg trust.Config, file string) bool {
 		}
 	}
 	return false
+}
+
+// trustEnvBuilds reports whether the configured environment builds an image
+// from the project, so its runs must record the build they tested.
+func trustEnvBuilds(root string, cfg trust.Config) bool {
+	if cfg.Environment.Compose == "" {
+		return false
+	}
+	return len(trustBuildContexts([]string{filepath.Join(root, filepath.FromSlash(cfg.Environment.Compose))})) > 0
 }

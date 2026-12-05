@@ -52,6 +52,9 @@ type trustEnvState struct {
 	// generated dependencies file. Older states only have Compose.
 	Files []string          `json:"files,omitempty"`
 	Ports map[string]string `json:"ports"`
+	// Build fingerprints the compose build contexts the images were built
+	// from; run rebuilds when it no longer matches the working tree.
+	Build string `json:"build,omitempty"`
 }
 
 func (s trustEnvState) composeFiles() []string {
@@ -257,6 +260,9 @@ func trustEnvUp(root, feature string, stdout io.Writer) (trustEnvState, error) {
 		return trustEnvState{}, fmt.Errorf("trust env: %w; rerun 'dev-trust env up --cwd %s --feature %s'", err, root, feature)
 	}
 	state.Ports = ports
+	if state.Build, err = trustBuildFingerprint(root, state.Files); err != nil {
+		return trustEnvState{}, fmt.Errorf("trust env: hash the image build contexts: %w; rerun 'dev-trust env up --cwd %s --feature %s'", err, root, feature)
+	}
 	upArgs := append(append([]string{"compose", "-p", state.Project}, composeFileArgs(state.Files)...), "up", "-d", "--wait", "--build")
 	if out, err := trustCompose(context.Background(), root, trustEnvVars(state), upArgs...); err != nil {
 		_, _ = composeDown(root, state)
@@ -342,6 +348,9 @@ type trustRunReport struct {
 	Artifacts   string               `json:"artifacts"`
 	Results     []trust.DriverResult `json:"results"`
 	Manifest    *trustRunManifest    `json:"manifest,omitempty"`
+	// EnvBuild is the build fingerprint of the environment the drivers ran
+	// against, checked against the tree first; empty without an environment.
+	EnvBuild string `json:"env_build,omitempty"`
 }
 
 func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
@@ -388,6 +397,9 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 			return fmt.Errorf("trust run: the %s environment is not up; run 'dev-trust env up --cwd %s --feature %s' first, then rerun '%s'", feature, root, feature, rerun)
 		}
 		state = current
+		if err := ensureTrustEnvCurrent(context.Background(), root, &state, stdout, rerun); err != nil {
+			return err
+		}
 	}
 	env := map[string]string{}
 	for _, kv := range trustEnvVars(state) {
@@ -399,7 +411,7 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 		return err
 	}
 	artifacts := filepath.Join(stateDir, "runs", feature, time.Now().UTC().Format(trustRunTimeLayout))
-	report := trustRunReport{Schema: "dev-trust.run/v1", Feature: feature, Passed: true, Artifacts: artifacts, Base: scopeBase}
+	report := trustRunReport{Schema: "dev-trust.run/v1", Feature: feature, Passed: true, Artifacts: artifacts, Base: scopeBase, EnvBuild: state.Build}
 	if opts.changed || opts.baseRef != "" {
 		for _, spec := range drivers {
 			report.Drivers = append(report.Drivers, spec.Name)
