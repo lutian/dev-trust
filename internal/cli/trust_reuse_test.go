@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -261,5 +262,80 @@ func TestTrustRunReuseFollowsWhichTrustYAMLSectionChanged(t *testing.T) {
 	}
 	if affected := trustAffectedSince(root, cfg, evalOnly); affected != nil {
 		t.Fatalf("an environment change must make every driver run, got affected %v", affected)
+	}
+}
+
+// A newer run that proves no commit (dirty, or killed before it recorded a
+// manifest) cannot hide an older reliable pass: its passes are skipped and
+// the older pass is reused when the change since then does not affect it.
+func TestTrustRunReusesPastANewerUnreliablePass(t *testing.T) {
+	root, _ := reuseProject(t)
+	first := gitRun(t, root, "rev-parse", "HEAD")
+	trustRunOK(t, "--cwd", root, "--feature", "ci")
+	writeProjectFile(t, root, "README.md", "wip\n")
+	trustRunOK(t, "--cwd", root, "--feature", "ci")
+	commitAll(t, root, "docs")
+	out := trustRunOK(t, "--cwd", root, "--feature", "ci")
+	if !strings.Contains(out, "REUSED alpha (command) from "+shortCommit(first)) || !strings.Contains(out, "REUSED beta (command) from "+shortCommit(first)) {
+		t.Fatalf("output:\n%s", out)
+	}
+}
+
+// A failure is information even in a run that proves no commit: it still
+// hides an older pass, so the failed driver runs again.
+func TestTrustRunNeverReusesPastANewerUnreliableFailure(t *testing.T) {
+	root, failFlag := reuseProject(t)
+	first := gitRun(t, root, "rev-parse", "HEAD")
+	trustRunOK(t, "--cwd", root, "--feature", "ci")
+	writeProjectFile(t, root, "README.md", "wip\n")
+	if err := os.WriteFile(failFlag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runTrustCapture("run", "--cwd", root, "--feature", "ci", "--fresh"); err == nil {
+		t.Fatalf("dirty run with beta failing passed:\n%s", out)
+	}
+	if err := os.Remove(failFlag); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, root, "docs")
+	out := trustRunOK(t, "--cwd", root, "--feature", "ci")
+	if !strings.Contains(out, "REUSED alpha (command) from "+shortCommit(first)) || !strings.Contains(out, "PASS beta") {
+		t.Fatalf("output:\n%s", out)
+	}
+}
+
+// A run killed mid-way (SIGKILL, a closed session) never reaches its final
+// report, so the report it leaves after each driver already records the
+// manifest of the drivers that finished; their passes stay reusable.
+func TestTrustRunRecordsTheManifestOfFinishedDriversWhileRunning(t *testing.T) {
+	root := scopedRunProject(t)
+	state, err := trustStateDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := filepath.Join(t.TempDir(), "report.json")
+	enableTrust(t, root, "version: 1\nenabled: true\nfeature_map: .dev-trust/feature-map.yaml\ndrivers:\n  - name: alpha\n    kind: command\n    run: [sh, -c, \"exit 0\"]\n  - name: beta\n    kind: command\n    run: [sh, -c, \"cat "+filepath.Join(state, "runs", "ci")+"/*/report.json > "+snap+"\"]\n")
+	commitAll(t, root, "beta snapshots the running report")
+	trustRunOK(t, "--cwd", root, "--feature", "ci")
+	_, dir, err := latestTrustRun(root, "ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var running trustRunReport
+	if err := json.Unmarshal(content, &running); err != nil {
+		t.Fatalf("running report: %v\n%s", err, content)
+	}
+	if !running.Interrupted || len(running.Results) != 1 || running.Results[0].Name != "alpha" {
+		t.Fatalf("running report: interrupted %v results %+v", running.Interrupted, running.Results)
+	}
+	if running.Manifest == nil || len(running.Manifest.Artifacts) == 0 {
+		t.Fatalf("running report records no manifest of alpha's artifacts: %+v", running.Manifest)
+	}
+	if gaps := trustManifestGaps(running, dir, "rerun"); len(gaps) > 0 {
+		t.Fatalf("manifest gaps: %v", gaps)
 	}
 }

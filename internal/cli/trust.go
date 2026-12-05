@@ -293,7 +293,9 @@ OPTIONS
                         affect the driver by the --changed rule; a changed
                         file outside every feature path that is not Markdown
                         or dev-trust bookkeeping, or a trust.yaml change that
-                        affects how drivers run, makes every driver run again
+                        affects how drivers run, makes every driver run again;
+                        a pass from a dirty run never hides an older one, and
+                        the drivers a killed run finished stay reusable
   --json                Print one JSON object with an outcome field: check
                         (dev-trust.check/v1), run (dev-trust.run/v1; with
                         nothing to run, the base and the empty driver list),

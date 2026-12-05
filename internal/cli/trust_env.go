@@ -439,6 +439,10 @@ func runTrustRun(root string, opts trustOptions, stdout io.Writer) error {
 	writeUnfinished := func() error {
 		unfinished := report
 		unfinished.Passed, unfinished.Interrupted = false, true
+		// A run killed mid-way never writes its final report, so this one
+		// records the manifest of the drivers that finished: their passes
+		// stay reusable.
+		unfinished.Manifest = trustRunManifestFor(root, cfg, drivers, artifacts, unfinished.Results)
 		return writeTrustRunReport(artifacts, unfinished)
 	}
 	if err := os.MkdirAll(artifacts, 0o755); err != nil {

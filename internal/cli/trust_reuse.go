@@ -87,6 +87,13 @@ func trustReusableResults(root string, cfg trust.Config, feature string, drivers
 			affected = cached
 		}
 		for _, r := range candidates {
+			// A run that proves no commit (dirty, or killed before it
+			// recorded a manifest) cannot vouch for a pass, so its passes
+			// leave the driver to an older reliable run. Its failures still
+			// hide every older pass.
+			if !reliable && r.Passed && !r.Interrupted {
+				continue
+			}
 			spec := pending[r.Name]
 			delete(pending, r.Name)
 			if !reliable || affected == nil || affected[r.Name] || !r.Passed || r.Interrupted || r.Kind != spec.Kind {
