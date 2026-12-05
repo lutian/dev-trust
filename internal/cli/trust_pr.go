@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -116,13 +117,23 @@ func openTrustPR(opts trustEvidenceOptions, base, title string, stdout io.Writer
 		title = strings.TrimSpace(subject)
 	}
 	body := filepath.Join(evidence.Dir, "EVIDENCE.md")
-	out, err := trustPRCommand(root, "gh", "pr", "create", "--base", base, "--head", head, "--title", title, "--body-file", body)
+	parts, err := trustPRBodyParts(body)
+	if err != nil {
+		return trustPROpened{}, fmt.Errorf("trust pr: split %s for GitHub: %w; rerun '%s'", body, err, rerun)
+	}
+	out, err := trustPRCommand(root, "gh", "pr", "create", "--base", base, "--head", head, "--title", title, "--body-file", parts[0])
 	if err != nil {
 		return trustPROpened{}, fmt.Errorf("trust pr: gh pr create failed: %v: %s; fix what gh reports (for a login problem run 'gh auth login') and rerun '%s'", err, strings.TrimSpace(string(out)), rerun)
 	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	url := strings.TrimSpace(lines[len(lines)-1])
+	for i, part := range parts[1:] {
+		if commentOut, err := trustPRCommand(root, "gh", "pr", "comment", url, "--body-file", part); err != nil {
+			return trustPROpened{}, fmt.Errorf("trust pr: opened %s, but posting evidence part %d of %d failed: %v: %s; post the rest by hand with 'gh pr comment %s --body-file <part>' for each of %s", url, i+2, len(parts), err, strings.TrimSpace(string(commentOut)), url, strings.Join(parts[i+1:], " "))
+		}
+	}
 	if opts.json {
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		return trustPROpened{url: strings.TrimSpace(lines[len(lines)-1]), evidence: body}, nil
+		return trustPROpened{url: url, evidence: body}, nil
 	}
 	_, _ = fmt.Fprintf(stdout, "%s\ntrust pr: opened with the evidence in %s; merging stays with you\n", strings.TrimSpace(string(out)), body)
 	return trustPROpened{evidence: body}, nil
@@ -152,4 +163,78 @@ func trustPRRerun(root string, opts trustEvidenceOptions, base, title string) st
 		command += " --json"
 	}
 	return command
+}
+
+// trustPRBodyLimit is the most a GitHub pull request body or comment holds:
+// 65536 characters, and a byte is never fewer than a character.
+var trustPRBodyLimit = 65536
+
+// trustPRBodyParts returns evidence itself when it fits in one pull request
+// body. Otherwise it writes the evidence split at section headings (and at
+// lines inside a section too long to fit) into parts next to it: the first
+// part is the body and says the rest follows, each later part is a comment.
+func trustPRBodyParts(evidence string) ([]string, error) {
+	content, err := os.ReadFile(evidence)
+	if err != nil {
+		return nil, err
+	}
+	if len(content) <= trustPRBodyLimit {
+		return []string{evidence}, nil
+	}
+	const more = "\n\n_The evidence continues in the comments below._\n"
+	const continued = "_Evidence, continued._\n\n"
+	room := trustPRBodyLimit - len(more) - len(continued)
+	var chunks []string
+	var current strings.Builder
+	flush := func() {
+		if current.Len() > 0 {
+			chunks = append(chunks, current.String())
+			current.Reset()
+		}
+	}
+	for _, section := range trustMarkdownSections(string(content)) {
+		if current.Len()+len(section) > room {
+			flush()
+		}
+		for len(section) > room {
+			cut := strings.LastIndex(section[:room], "\n") + 1
+			if cut <= 0 {
+				cut = room
+			}
+			chunks = append(chunks, section[:cut])
+			section = section[cut:]
+		}
+		current.WriteString(section)
+	}
+	flush()
+	parts := make([]string, len(chunks))
+	for i, chunk := range chunks {
+		if i > 0 {
+			chunk = continued + chunk
+		}
+		if i < len(chunks)-1 {
+			chunk = strings.TrimRight(chunk, "\n") + more
+		}
+		parts[i] = filepath.Join(filepath.Dir(evidence), fmt.Sprintf("pr-part-%d.md", i+1))
+		if err := os.WriteFile(parts[i], []byte(chunk), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return parts, nil
+}
+
+// trustMarkdownSections splits content before each "## " heading line.
+func trustMarkdownSections(content string) []string {
+	var sections []string
+	start := 0
+	for i := 0; i < len(content); {
+		next := strings.Index(content[i:], "\n## ")
+		if next < 0 {
+			break
+		}
+		at := i + next + 1
+		sections = append(sections, content[start:at])
+		start, i = at, at
+	}
+	return append(sections, content[start:])
 }

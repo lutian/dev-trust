@@ -630,7 +630,7 @@ git push -u origin feat/trim
 dev-trust pr --cwd . --feature greet --spec odd/tasks/greet.md --risk "Risk: none"
 ```
 
-`pr` refuses unless the branch is pushed with no unpushed commits and the evidence is complete. It runs `gh pr create` with the evidence package as the body (`--base` defaults to `main`, `--title` to the last commit subject). It never pushes and never merges.
+`pr` refuses unless the branch is pushed with no unpushed commits and the evidence is complete. It runs `gh pr create` with the evidence package as the body (`--base` defaults to `main`, `--title` to the last commit subject). When the package is over GitHub's 65,536-character limit, the body holds its first sections and the rest follows as comments on the new pull request, split at section headings. It never pushes and never merges.
 
 ### 9. Clean up
 

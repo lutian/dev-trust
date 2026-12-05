@@ -177,3 +177,57 @@ func TestRunTrustPRNamesTheRemoteBranchAsTheHead(t *testing.T) {
 		t.Fatalf("gh call = %q, want the pushed branch name as --head", call)
 	}
 }
+
+func TestRunTrustPRMovesWhatExceedsTheBodyLimitIntoComments(t *testing.T) {
+	root := prProject(t)
+	passingRun(t, root)
+	gh := useFakeGH(t)
+	var parts []string
+	previous := trustPRCommand
+	trustPRCommand = func(dir string, name string, args ...string) ([]byte, error) {
+		for i, arg := range args {
+			if arg == "--body-file" {
+				content, _ := os.ReadFile(args[i+1])
+				parts = append(parts, string(content))
+			}
+		}
+		return previous(dir, name, args...)
+	}
+	previousLimit := trustPRBodyLimit
+	trustPRBodyLimit = 700
+	t.Cleanup(func() { trustPRBodyLimit = previousLimit })
+
+	out, err := runPR(t, root)
+	if err != nil {
+		t.Fatalf("err = %v, output %s", err, out)
+	}
+	if len(gh.calls) < 2 {
+		t.Fatalf("gh calls = %q, want the pull request and at least one comment", gh.calls)
+	}
+	if call := strings.Join(gh.calls[0], " "); !strings.HasPrefix(call, "gh pr create --base main --head feat ") {
+		t.Fatalf("first gh call = %q", call)
+	}
+	for i, call := range gh.calls[1:] {
+		if joined := strings.Join(call, " "); !strings.HasPrefix(joined, "gh pr comment https://github.com/o/r/pull/7 --body-file ") {
+			t.Fatalf("gh call %d = %q, want a comment on the new pull request", i+1, joined)
+		}
+	}
+	for i, part := range parts {
+		if len(part) > trustPRBodyLimit {
+			t.Fatalf("part %d has %d bytes, over the %d limit:\n%s", i, len(part), trustPRBodyLimit, part)
+		}
+	}
+	if !strings.Contains(parts[0], "# Evidence: ci") || !strings.Contains(parts[0], "continues in the comments below") {
+		t.Fatalf("PR body = %s, want the start of the evidence and a pointer to the rest", parts[0])
+	}
+	evidence, err := os.ReadFile(filepath.Join(strings.TrimSpace(out[strings.LastIndex(out, "evidence in ")+len("evidence in ") : strings.LastIndex(out, "; merging")])))
+	if err != nil {
+		t.Fatalf("read EVIDENCE.md: %v\n%s", err, out)
+	}
+	joined := strings.Join(parts, "\n")
+	for _, line := range strings.Split(string(evidence), "\n") {
+		if line != "" && !strings.Contains(joined, line) {
+			t.Fatalf("the pull request lost the evidence line %q", line)
+		}
+	}
+}
