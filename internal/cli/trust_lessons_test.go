@@ -500,3 +500,57 @@ func TestTrustEvidenceRefusesAnOldLessonWithANewCommitDate(t *testing.T) {
 	passingRun(t, root)
 	expectLessonNeeded(t, root, "old lesson re-dated by amend")
 }
+
+func timedOutRun(t *testing.T, root string) string {
+	t.Helper()
+	return writeRun(t, root, time.Now().Add(-time.Minute),
+		trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: false, Detail: "timed out after 20m0s: signal: killed", Artifacts: []string{"items.log"}, TimedOut: true},
+		trust.DriverResult{Name: "web", Kind: trust.DriverPlaywright, Passed: true, Artifacts: []string{"web.log", "web-results/add/video.webm", "web-results/add/test-finished-1.png"}, Cases: []trust.CaseResult{{Name: "S2: adds a name at the end", Passed: true}}})
+}
+
+func TestTrustEvidenceNeedsOnlyARerunAfterATimeoutWithNoCodeChange(t *testing.T) {
+	root := lessonProject(t)
+	timedOutRun(t, root)
+	writeProjectFile(t, root, "notes/host.md", "Stop idle daemons before a long run.\n")
+	commitAll(t, root, "note the slow host")
+	passingRun(t, root)
+
+	out, err := runEvidence(t, root, "--risk", "Risk: none")
+
+	if err != nil {
+		t.Fatalf("a timeout the unchanged code passed on rerun demanded a lesson: %v\n%s", err, out)
+	}
+	if evidence := evidenceFile(t, out); !strings.Contains(evidence, "No trust run on this branch found a bug.") {
+		t.Fatalf("EVIDENCE.md does not say no bug was found:\n%s", evidence)
+	}
+}
+
+func TestTrustEvidenceRequiresALessonForATimeoutFixedInCode(t *testing.T) {
+	root := lessonProject(t)
+	run := timedOutRun(t, root)
+	fixTheBug(t, root)
+	commitAll(t, root, "fix the slow item read")
+	passingRun(t, root)
+
+	out, err := runEvidence(t, root, "--risk", "Risk: none")
+
+	if err == nil {
+		t.Fatalf("a timeout fixed in code passed without a lesson:\n%s", out)
+	}
+	if want := "bug found by trust run " + baseName(run); !strings.Contains(out, want) {
+		t.Fatalf("output lacks %q:\n%s", want, out)
+	}
+}
+
+func TestTrustEvidenceReadsATimeoutFromAReportWrittenBeforeTimedOut(t *testing.T) {
+	root := lessonProject(t)
+	writeRun(t, root, time.Now().Add(-time.Minute),
+		trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: false, Detail: "timed out after 20m0s: signal: killed", Artifacts: []string{"items.log"}})
+	writeProjectFile(t, root, "notes/host.md", "Stop idle daemons before a long run.\n")
+	commitAll(t, root, "note the slow host")
+	passingRun(t, root)
+
+	if out, err := runEvidence(t, root, "--risk", "Risk: none"); err != nil {
+		t.Fatalf("an old-format timeout the unchanged code passed on rerun demanded a lesson: %v\n%s", err, out)
+	}
+}

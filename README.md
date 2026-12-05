@@ -617,7 +617,7 @@ What blocks delivery:
 | `proof-missing`: a spec without proof | a linked `S#` has no passing named case | add or rename the test case, rerun |
 | `proof-changed` | a run artifact was edited or deleted after the run | rerun `run --changed`, then `evidence`; never touch run artifacts |
 
-Only a failure the driver itself marks `environment` (no device, an emulator that did not boot) needs just a rerun. dev-trust decides that, not the agent.
+Only a failure the driver itself marks `environment` (no device, an emulator that did not boot) needs just a rerun. So does a driver timeout that a later run passes when only Markdown or dev-trust records changed in between: the host was slow, the code was not. A timeout the code had to change to pass is a bug. dev-trust decides that, not the agent.
 
 ### 7. The stop hook
 

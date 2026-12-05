@@ -101,19 +101,26 @@ func trustLessons(root string, cfg trust.Config, baseRef string) ([]trustLesson,
 	}
 	// Oldest first across features, by run time.
 	sort.Slice(names, func(i, j int) bool { return path.Base(names[i]) < path.Base(names[j]) })
-	var lessons []trustLesson
+	runs := map[string]trustRunReport{}
 	for _, name := range names {
 		content, err := os.ReadFile(filepath.Join(state, "runs", filepath.FromSlash(name), "report.json"))
 		if err != nil {
 			continue
 		}
 		var run trustRunReport
-		if json.Unmarshal(content, &run) != nil || run.Passed || run.Commit == "" {
+		if json.Unmarshal(content, &run) == nil {
+			runs[name] = run
+		}
+	}
+	var lessons []trustLesson
+	for i, name := range names {
+		run, ok := runs[name]
+		if !ok || run.Passed || run.Commit == "" {
 			continue
 		}
 		var bugs []string
 		for _, r := range run.Results {
-			if !r.Passed && !r.Environment && !r.Interrupted {
+			if !r.Passed && !r.Environment && !r.Interrupted && !trustTimeoutPassedLater(root, cfg, run, r.Name, names[i+1:], runs) {
 				bugs = append(bugs, fmt.Sprintf("%s failed: %s", r.Name, firstLine(r.Detail)))
 			}
 		}
@@ -145,6 +152,55 @@ func trustLessons(root string, cfg trust.Config, baseRef string) ([]trustLesson,
 		lessons = append(lessons, trustLesson{Run: path.Base(name), Feature: path.Dir(name), Commit: run.Commit, Bugs: bugs, Tests: tests, Skills: skills})
 	}
 	return lessons, nil
+}
+
+// trustTimeoutPassedLater reports whether driver timed out in run and a
+// later run, oldest first in later, ran it again and passed on a commit
+// whose change from run's commit cannot change what the driver does (see
+// trustInertFile). Such a timeout was a slow host and needs only that rerun;
+// a timeout the code had to change to pass is a bug.
+func trustTimeoutPassedLater(root string, cfg trust.Config, run trustRunReport, driver string, later []string, runs map[string]trustRunReport) bool {
+	timedOut := false
+	for _, r := range run.Results {
+		// Reports written before TimedOut existed say it only in Detail.
+		timedOut = timedOut || (r.Name == driver && (r.TimedOut || strings.HasPrefix(r.Detail, "timed out after ")))
+	}
+	if !timedOut || run.Dirty {
+		return false
+	}
+	for _, name := range later {
+		next, ok := runs[name]
+		if !ok || next.Commit == "" || next.Dirty {
+			continue
+		}
+		for _, r := range next.Results {
+			if r.Name != driver || r.Interrupted || r.Environment {
+				continue
+			}
+			if !r.Passed {
+				return false
+			}
+			// A reused pass proves the commit it first ran on.
+			tested := next.Commit
+			if r.ReusedCommit != "" {
+				tested = r.ReusedCommit
+			}
+			if tested == run.Commit || exec.Command("git", "-C", root, "merge-base", "--is-ancestor", run.Commit, tested).Run() != nil {
+				return false
+			}
+			changed, err := gitOutput(root, "diff", "--name-only", "--no-renames", run.Commit, tested)
+			if err != nil {
+				return false
+			}
+			for _, file := range strings.Split(strings.TrimSpace(changed), "\n") {
+				if file != "" && !trustInertFile(cfg, file) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // trustRunInBase reports whether run tested work the base already holds: a

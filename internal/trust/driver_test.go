@@ -120,7 +120,7 @@ func TestRunDriverStopsADriverThatExceedsItsTimeout(t *testing.T) {
 	start := time.Now()
 	result := RunDriver(context.Background(), RunRequest{Root: dir, ArtifactDir: filepath.Join(dir, "out"), Spec: spec})
 
-	if result.Passed || !strings.Contains(result.Detail, "timed out after 200ms") {
+	if result.Passed || !result.TimedOut || !strings.Contains(result.Detail, "timed out after 200ms") {
 		t.Fatalf("result = %#v, want a timeout failure", result)
 	}
 	if time.Since(start) > 3*time.Second {

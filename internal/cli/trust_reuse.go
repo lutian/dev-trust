@@ -185,22 +185,10 @@ func copyTrustArtifact(source, target string) error {
 // outside the map, go.mod, a lockfile, a Dockerfile, a stub recording) may
 // change any driver, so reuse stops.
 func trustChangeIsMapped(root string, cfg trust.Config, commit string, scope trustScope) bool {
-	inert := map[string]bool{
-		trust.BaselineRelPath:      true,
-		trust.UnprovenSpecsRelPath: true,
-		trust.TestChangesRelPath:   true,
-		trust.EvalResumeRelPath:    true,
-	}
-	for _, rel := range []string{cfg.FeatureMap, cfg.Architecture} {
-		if rel != "" {
-			inert[path.Clean(rel)] = true
-		}
-	}
 	for _, file := range scope.Changed {
 		switch {
 		case scope.FeatureMap.CoversFile(file) || scope.BaseFeatureMap.CoversFile(file):
-		case inert[file] || strings.HasPrefix(file, trust.EvalRecordsRelPath+"/"):
-		case strings.EqualFold(path.Ext(file), ".md") || strings.EqualFold(path.Ext(file), ".mdx"):
+		case trustInertFile(cfg, file):
 		case file == trust.ConfigRelPath:
 			content, err := gitOutput(root, "show", commit+":"+trust.ConfigRelPath)
 			if err != nil {
@@ -215,4 +203,22 @@ func trustChangeIsMapped(root string, cfg trust.Config, commit string, scope tru
 		}
 	}
 	return true
+}
+
+// trustInertFile reports whether a change to file cannot change what any
+// driver does: dev-trust's own records and maps, eval records, and Markdown.
+func trustInertFile(cfg trust.Config, file string) bool {
+	inert := map[string]bool{
+		trust.BaselineRelPath:      true,
+		trust.UnprovenSpecsRelPath: true,
+		trust.TestChangesRelPath:   true,
+		trust.EvalResumeRelPath:    true,
+	}
+	for _, rel := range []string{cfg.FeatureMap, cfg.Architecture} {
+		if rel != "" {
+			inert[path.Clean(rel)] = true
+		}
+	}
+	return inert[file] || strings.HasPrefix(file, trust.EvalRecordsRelPath+"/") ||
+		strings.EqualFold(path.Ext(file), ".md") || strings.EqualFold(path.Ext(file), ".mdx")
 }

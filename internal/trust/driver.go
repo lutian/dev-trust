@@ -243,6 +243,9 @@ type DriverResult struct {
 	// Interrupted marks the driver an interrupt (Ctrl-C) cut; its failure
 	// says nothing about the code.
 	Interrupted bool `json:"interrupted,omitempty"`
+	// TimedOut marks the driver its timeout stopped. A timeout that a later
+	// run passes with no code change in between was a slow host, not a bug.
+	TimedOut bool `json:"timed_out,omitempty"`
 	// ReusedFrom and ReusedCommit name the earlier run (its directory) and
 	// the commit it tested when this passing result was reused because
 	// nothing the driver depends on changed since that commit.
@@ -272,7 +275,7 @@ func RunDriver(ctx context.Context, req RunRequest) DriverResult {
 		runCtx, cancel := context.WithTimeout(ctx, limit)
 		result = driver.Run(runCtx, req)
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			result.Passed = false
+			result.Passed, result.TimedOut = false, true
 			detail := fmt.Sprintf("timed out after %s", limit)
 			if result.Detail != "" {
 				detail += ": " + result.Detail
