@@ -290,9 +290,11 @@ OPTIONS
                         the new run) when that run tested a commit of HEAD's
                         history without uncommitted changes, its artifacts are
                         intact, and the change since that commit does not
-                        affect the driver by the --changed rule; a changed
-                        file outside every feature path that is not Markdown
-                        or dev-trust bookkeeping, or a trust.yaml change that
+                        affect the driver by the --changed rule (a driver's
+                        own flow file affects only that driver); any other
+                        changed file outside every feature path that is not
+                        Markdown or dev-trust bookkeeping, or a trust.yaml
+                        change that
                         affects how drivers run, makes every driver run again;
                         a pass from a dirty run never hides an older one, and
                         the drivers a killed run finished stay reusable

@@ -196,6 +196,9 @@ func trustChangeIsMapped(root string, cfg trust.Config, commit string, scope tru
 		switch {
 		case scope.FeatureMap.CoversFile(file) || scope.BaseFeatureMap.CoversFile(file):
 		case trustInertFile(cfg, file):
+		case trustDriverFlowFile(cfg, file):
+			// A driver's own flow file affects only that driver; the scope
+			// already lists it, as --changed does.
 		case file == trust.ConfigRelPath:
 			content, err := gitOutput(root, "show", commit+":"+trust.ConfigRelPath)
 			if err != nil {
@@ -228,4 +231,16 @@ func trustInertFile(cfg trust.Config, file string) bool {
 	}
 	return inert[file] || strings.HasPrefix(file, trust.EvalRecordsRelPath+"/") ||
 		strings.EqualFold(path.Ext(file), ".md") || strings.EqualFold(path.Ext(file), ".mdx")
+}
+
+// trustDriverFlowFile reports whether file is the flow file of a configured
+// driver. Files a flow includes are not, so a shared subflow still makes
+// every driver run again.
+func trustDriverFlowFile(cfg trust.Config, file string) bool {
+	for _, d := range cfg.Drivers {
+		if d.Flow != "" && path.Clean(d.Flow) == file {
+			return true
+		}
+	}
+	return false
 }

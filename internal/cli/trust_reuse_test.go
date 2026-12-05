@@ -339,3 +339,29 @@ func TestTrustRunRecordsTheManifestOfFinishedDriversWhileRunning(t *testing.T) {
 		t.Fatalf("manifest gaps: %v", gaps)
 	}
 }
+
+// A driver's own flow file outside every feature path affects only that
+// driver, as --changed already says; any other unmapped file (a subflow
+// several flows include) still makes every driver run again.
+func TestTrustRunReuseTreatsADriversFlowFileAsAffectingOnlyThatDriver(t *testing.T) {
+	root := scopedRunProject(t)
+	enableTrust(t, root, "version: 1\nenabled: true\nfeature_map: .dev-trust/feature-map.yaml\ndrivers:\n  - name: alpha\n    kind: command\n    run: [sh, -c, \"exit 0\"]\n  - name: items\n    kind: http\n    flow: e2e/items.yaml\n")
+	writeProjectFile(t, root, "e2e/items.yaml", "steps: []\n")
+	writeProjectFile(t, root, "e2e/shared.yaml", "steps: []\n")
+	first := commitAll(t, root, "flows")
+	cfg, _, err := trust.LoadFor(root, "rerun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, root, "e2e/items.yaml", "steps: [x]\n")
+	commitAll(t, root, "items flow")
+	affected := trustAffectedSince(root, cfg, first)
+	if affected == nil || !affected["items"] || affected["alpha"] {
+		t.Fatalf("affected after the items flow changed: %v", affected)
+	}
+	writeProjectFile(t, root, "e2e/shared.yaml", "steps: [x]\n")
+	commitAll(t, root, "shared subflow")
+	if affected := trustAffectedSince(root, cfg, first); affected != nil {
+		t.Fatalf("affected after a shared subflow changed: %v, want every driver", affected)
+	}
+}
