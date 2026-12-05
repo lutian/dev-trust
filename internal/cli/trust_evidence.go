@@ -259,6 +259,13 @@ func buildTrustEvidence(opts trustEvidenceOptions, stdout io.Writer) (trustEvide
 		missing = append(missing, fmt.Sprintf("a spec checklist; %s lists no specs such as '- S1 — ...'; write them and rerun %s", specRel, rerun))
 	}
 	proofs := trust.ProveSpecs(specRel, ids, featureMap, cfg.Drivers, results, unproven)
+	if len(results) > 0 {
+		if extra := trustUnaffectedProofs(root, cfg, opts.feature, featureMap, specRel, proofs, results); len(extra) > 0 {
+			results = append(results, extra...)
+			run.Results = append(run.Results, extra...)
+			proofs = trust.ProveSpecs(specRel, ids, featureMap, cfg.Drivers, results, unproven)
+		}
+	}
 	for _, p := range proofs {
 		if !p.Covered() {
 			missing = append(missing, fmt.Sprintf("%s is not proven: no passing test case named %s (such as '%s: ...') ran in a driver the feature map links to %s#%s; add or name that test case in a linked driver, assert what the spec states, and rerun %s, or justify it in %s", p.ID, p.ID, p.ID, specRel, p.ID, runCommand, trust.UnprovenSpecsRelPath))
@@ -578,4 +585,45 @@ func trustCodeList(files []string) string {
 		quoted[i] = "`" + f + "`"
 	}
 	return strings.Join(quoted, ", ")
+}
+
+// trustUnaffectedProofs returns, for the specs the run does not prove, the
+// newest reusable passing results of their linked drivers that the run did
+// not include. Reuse decides it: a driver the change affects since that
+// result, a dirty or unchecked run, or changed artifacts give nothing.
+func trustUnaffectedProofs(root string, cfg trust.Config, feature string, featureMap trust.FeatureMap, specRel string, proofs []trust.SpecProof, results []trust.DriverResult) []trust.DriverResult {
+	ran := map[string]bool{}
+	for _, r := range results {
+		ran[r.Name] = true
+	}
+	wanted := map[string]bool{}
+	for _, p := range proofs {
+		if p.Covered() {
+			continue
+		}
+		for _, name := range specDrivers(featureMap, specRel+"#"+p.ID) {
+			if !ran[name] {
+				wanted[name] = true
+			}
+		}
+	}
+	var specs []trust.DriverSpec
+	for _, spec := range cfg.Drivers {
+		if wanted[spec.Name] {
+			specs = append(specs, spec)
+		}
+	}
+	if len(specs) == 0 {
+		return nil
+	}
+	reusable := trustReusableResults(root, cfg, feature, specs)
+	var extra []trust.DriverResult
+	for _, spec := range specs {
+		if reuse, ok := reusable[spec.Name]; ok {
+			r := reuse.Result
+			r.ReusedFrom, r.ReusedCommit = filepath.Base(reuse.RunDir), reuse.Commit
+			extra = append(extra, r)
+		}
+	}
+	return extra
 }

@@ -204,3 +204,44 @@ func TestTrustRunChangedOnAPushedBranchWithAnUnknownDefaultRunsEveryDriver(t *te
 		t.Fatalf("an unknown default branch must fall back to every driver: %v\n%s", err, out)
 	}
 }
+
+// A spec whose proving driver the change does not affect stays proven by
+// that driver's newest reusable passing result, so a scoped run need not
+// rerun an unaffected driver for the evidence.
+func TestTrustEvidenceProvesASpecByAReusableResultOfAnUnaffectedDriver(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := evidenceProject(t)
+	writeRun(t, root, time.Now().Add(-time.Hour),
+		trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true, Artifacts: []string{"items.log"}, Cases: []trust.CaseResult{{Name: "S1: get item 1", Passed: true}}},
+		trust.DriverResult{Name: "web", Kind: trust.DriverPlaywright, Passed: true, Artifacts: []string{"web.mp4", "web.png"}, Cases: []trust.CaseResult{{Name: "S2: add a name", Passed: true}}})
+	gitRun(t, root, "checkout", "-q", "-b", "feat")
+	writeProjectFile(t, root, "app/items.yaml", "base_url: http://y\nsteps: []\n")
+	writeProjectFile(t, root, ".dev-trust/test-changes.yaml", "version: 1\nchanges:\n  - path: app/items.yaml\n    spec: odd/tasks/items.md#S1\n    reason: the flow follows the spec\n")
+	commitAll(t, root, "change items")
+	writeRun(t, root, time.Now(), trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true, Artifacts: []string{"items.log"}, Cases: []trust.CaseResult{{Name: "S1: get item 1", Passed: true}}})
+
+	out, err := runEvidence(t, root, "--risk", "Risk: none")
+	if err != nil {
+		t.Fatalf("evidence: %v\n%s", err, out)
+	}
+}
+
+// The reusable proof follows the reuse rule: a driver the change affects
+// must pass again in the run itself.
+func TestTrustEvidenceDoesNotProveASpecByAnOldResultOfAnAffectedDriver(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := evidenceProject(t)
+	writeRun(t, root, time.Now().Add(-time.Hour),
+		trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true, Artifacts: []string{"items.log"}, Cases: []trust.CaseResult{{Name: "S1: get item 1", Passed: true}}},
+		trust.DriverResult{Name: "web", Kind: trust.DriverPlaywright, Passed: true, Artifacts: []string{"web.mp4", "web.png"}, Cases: []trust.CaseResult{{Name: "S2: add a name", Passed: true}}})
+	gitRun(t, root, "checkout", "-q", "-b", "feat")
+	writeProjectFile(t, root, "app/e2e/add.spec.ts", "changed\n")
+	writeProjectFile(t, root, ".dev-trust/test-changes.yaml", "version: 1\nchanges:\n  - path: app/e2e/add.spec.ts\n    spec: odd/tasks/items.md#S2\n    reason: the flow follows the spec\n")
+	commitAll(t, root, "change web")
+	writeRun(t, root, time.Now(), trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true, Artifacts: []string{"items.log"}, Cases: []trust.CaseResult{{Name: "S1: get item 1", Passed: true}}})
+
+	out, err := runEvidence(t, root, "--risk", "Risk: none")
+	if err == nil || !strings.Contains(out, "S2 is not proven") {
+		t.Fatalf("evidence accepted an old proof of an affected driver: %v\n%s", err, out)
+	}
+}
