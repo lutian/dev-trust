@@ -33,6 +33,7 @@ USAGE
   dev-trust env down --cwd <project-root> --feature <name>
   dev-trust run --cwd <project-root> --feature <name> [--changed]
                [--fresh] [--base-ref <ref>] [--json]
+  dev-trust qa [--cwd <project-root>] <task-text|--feature <name>|--all|--list>
   dev-trust kit list [--cwd <project-root>] [--json]
   dev-trust kit show <stack>
   dev-trust kit save <stack> --cwd <project-root> --driver <name>
@@ -123,6 +124,8 @@ COMMANDS
             store logs and report.json under the git directory; report.json also
             records the SHA-256 of the config, feature map, flow files and
             every artifact (the run manifest)
+  qa        List or run feature-map flows fresh; QA reports are separate
+            from delivery evidence. With no --cwd, use the current directory
   kit       Reuse a test base across projects: save copies a working driver
             and its test files into the per-developer kit store
             ($DEV_TRUST_KITS, else $XDG_DATA_HOME or ~/.local/share
@@ -486,6 +489,10 @@ func RunTrust(args []string, stdout io.Writer) error {
 	}
 	if args[0] == "env" {
 		return runTrustEnv(args, stdout)
+	}
+
+	if args[0] == "qa" {
+		return runTrustQA(args, stdout)
 	}
 	if args[0] == "kit" {
 		return runTrustKit(args, stdout)
