@@ -655,6 +655,22 @@ dev-trust pr --cwd . --feature greet --spec odd/tasks/greet.md --risk "Risk: non
 
 `pr` refuses unless the branch is pushed with no unpushed commits and the evidence is complete. It runs `gh pr create` with the evidence package as the body (`--base` defaults to `main`, `--title` to the last commit subject). When the package is over GitHub's 65,536-character limit, the body holds its first sections and the rest follows as comments on the new pull request, split at section headings. It never pushes and never merges.
 
+Once the pull request is open, `pr` shrinks the local runs, which keep a video of every flow and otherwise grow by
+hundreds of MB per pull request:
+
+| What | After `pr` |
+|------|------------|
+| The feature's newest run | Kept whole: `verify`, the hooks and `gate` re-check it |
+| An older run a driver is still reused from by `run --changed` | Kept whole |
+| Every other run of the feature | Only its `report.json` stays (lessons read failed runs) |
+| The feature's evidence folders | Only the newest stays |
+| Other features whose newest run tested a commit the base branch already contains | Removed with their evidence |
+
+It prints `trust prune: freed <n> MB (...)`. A pruning error never fails `pr`; it prints the error and the command to
+run again. `dev-trust prune --cwd . --feature greet [--base main]` does the same on demand. Features are recognized as
+delivered by `origin/<base>` as last fetched, so pull or fetch after a merge; a squash merge is never recognized and
+its runs stay until removed by hand.
+
 ### 9. Clean up
 
 ```bash
