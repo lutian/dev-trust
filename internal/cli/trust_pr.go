@@ -132,10 +132,18 @@ func openTrustPR(opts trustEvidenceOptions, base, title string, stdout io.Writer
 			return trustPROpened{}, fmt.Errorf("trust pr: opened %s, but posting evidence part %d of %d failed: %v: %s; post the rest by hand with 'gh pr comment %s --body-file <part>' for each of %s", url, i+2, len(parts), err, strings.TrimSpace(string(commentOut)), url, strings.Join(parts[i+1:], " "))
 		}
 	}
+	// The evidence is published, so the local runs it came from can shrink (odd/tasks/run-pruning.md S1, S2); a
+	// pruning error never undoes the opened PR.
+	pruned, pruneErr := trustPruneRuns(root, opts.feature, base)
 	if opts.json {
 		return trustPROpened{url: url, evidence: body}, nil
 	}
 	_, _ = fmt.Fprintf(stdout, "%s\ntrust pr: opened with the evidence in %s; merging stays with you\n", strings.TrimSpace(string(out)), body)
+	if pruneErr != nil {
+		_, _ = fmt.Fprintf(stdout, "trust prune: could not prune the local runs: %v; run '%s'\n", pruneErr, trustPruneCommand(root, opts.feature, base))
+	} else {
+		_, _ = fmt.Fprintln(stdout, trustPruneSummary(pruned, opts.feature))
+	}
 	return trustPROpened{evidence: body}, nil
 }
 
