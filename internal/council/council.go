@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -136,7 +137,7 @@ func Run(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 			if !classes[role][f.Class] || blank(f.Location, f.Detail, f.Remediation) {
 				return Report{}, fmt.Errorf("%s: invalid finding", role)
 			}
-			if role == "business" && f.Class == "requirement_failure" {
+			if role == "business" && (f.Class == "requirement_failure" || strings.Contains(f.Detail, "[FALHA DE REQUISITO]")) {
 				mandatory = append(mandatory, fmt.Sprintf("Requirement failure at %s: %s. Correction: %s", f.Location, f.Detail, f.Remediation))
 			}
 		}
@@ -201,6 +202,71 @@ func decode(raw []byte, output any) error {
 	return nil
 }
 
+// Runner objects must not let a later key overwrite an earlier decision. Fold
+// Unicode keys as encoding/json does for typed fields, including nested findings.
+// Keep this check separate from configuration decoding and bound its recursion.
+func decodeResponse(raw []byte, output any) error {
+	if err := scanResponseValue(json.NewDecoder(bytes.NewReader(raw)), 0); err != nil {
+		return err
+	}
+	return decode(raw, output)
+}
+
+func scanResponseValue(d *json.Decoder, depth int) error {
+	if depth > 64 {
+		return errors.New("response JSON nesting exceeds 64")
+	}
+	token, err := d.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]bool)
+		for d.More() {
+			token, err := d.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := token.(string)
+			if !ok {
+				return errors.New("expected an object key")
+			}
+			key = strings.Map(func(r rune) rune {
+				// Each SimpleFold cycle has one canonical minimum rune.
+				min := r
+				for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+					if next < min {
+						min = next
+					}
+				}
+				return min
+			}, key)
+			if seen[key] {
+				return errors.New("duplicate response JSON key")
+			}
+			seen[key] = true
+			if err := scanResponseValue(d, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for d.More() {
+			if err := scanResponseValue(d, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return errors.New("unexpected response JSON delimiter")
+	}
+	_, err = d.Token() // Token validates the matching closing delimiter.
+	return err
+}
+
 func invoke(ctx context.Context, argv []string, input request, output any) error {
 	data, err := json.Marshal(input)
 	if err != nil {
@@ -227,7 +293,7 @@ func invoke(ctx context.Context, argv []string, input request, output any) error
 	case err != nil:
 		return fmt.Errorf("%s runner: %w", input.Role, err)
 	}
-	if err := decode(stdout.data.Bytes(), output); err != nil {
+	if err := decodeResponse(stdout.data.Bytes(), output); err != nil {
 		return fmt.Errorf("%s runner: expected valid response JSON", input.Role)
 	}
 	return nil
