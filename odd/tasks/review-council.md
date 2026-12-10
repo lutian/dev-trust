@@ -13,8 +13,8 @@ Branch: feat/review-council · Delivery: feature-branch-chain · Tests: go test 
 ## Tasks
 
 - T1 · S1, S3, S4, S5 · inline + bounded correction worker · done · Engine `341d12a`, correction `f6f118b`; independent recheck and native acknowledgement passed.
-- T2 · S2, S5, S6 · bounded worker (context backstop) · in progress · CLI, local settings, PR integration, tests and documentation · commit pending.
-- T3 · S6 · inline · pending · Verify target policy, publish chained PRs, and integrate into main when required checks and reviews pass.
+- T2 · S2, S5, S6 · bounded worker (context backstop) · done · CLI, local settings, PR integration, tests and documentation · `71ff4d3`, correction `06dddf4`; all final checks passed.
+- T3 · S6 · inline · in progress · Publish chained PRs and integrate into main only when required checks and reviews pass.
 
 ## Log
 
@@ -123,3 +123,5 @@ L7 — “ok, quando finalizar pode adicionar no readme um apartado com o counci
 L8 — T2 initial worker reproduced absent command as RED, then passed `go test ./internal/cli -run 'TestCouncil|TestRunTrustPR' -count=1 -v` and council package tests. Parent found missing actionable local judge report and requested focused correction; no T2 completion yet.
 
 L9 — Initial full `go test ./...` passed (~2m29s). Local-report correction reproduced missing output (RED), then passed focused CLI tests (GREEN), including escaped/clipped report, blocked feedback, JSON isolation and stale-output suppression. Committed-slice assessment, isolated verification and final full suite are next. Under the chosen chain, the tracker starts at engine `341d12a`, followed by a failure-validation child at `f6f118b` and a CLI/PR integration child; the latter stays cohesive with its public tests and documentation even if above the advisory review size. No repo size-exception label requirement observed.
+
+L10 — Independent initial T2 verification and full test/build passed on `71ff4d3`. Native review required empty-diff rejection, manual feature context, and checking actual remote head and target refs; correction plan 185 diff lines, actual 156 lines. `06dddf4` passed worker focused tests with local bare remotes and fake GH and received native acknowledgement `review-2c1297f8ad47da69`. Final test/build and isolated recheck on corrected commit passed (`go test ./...`, `go build ./...`, `git diff --check`; isolated 8/8 independent cases). No real provider was used. PR-by-URL without a checkout was discussed as a separate capability; no authorization to implement it was inferred.
