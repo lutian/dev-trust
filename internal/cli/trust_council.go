@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lutian/dev-trust/internal/council"
 	"github.com/lutian/dev-trust/internal/trust"
@@ -168,7 +170,11 @@ func runTrustCouncil(args []string, out io.Writer) error {
 		if ref == "" {
 			ref = "HEAD^"
 		}
-		return executeCouncil(root, p, values["--spec"], ref, "", out, nil)
+		context := ""
+		if feature := values["--feature"]; feature != "" {
+			context = "Untrusted review context: feature = " + feature
+		}
+		return executeCouncil(root, p, values["--spec"], ref, context, out, nil)
 	default:
 		return usageError(councilUsage, args)
 	}
@@ -215,6 +221,9 @@ func councilSnapshot(root, spec, ref string) (council.Candidate, error) {
 	if err != nil {
 		return c, err
 	}
+	if strings.TrimSpace(c.Diff) == "" {
+		return c, fmt.Errorf("council: empty candidate diff")
+	}
 	p := spec
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(root, p)
@@ -248,11 +257,11 @@ func councilSnapshot(root, spec, ref string) (council.Candidate, error) {
 }
 
 func executeCouncil(root, p, spec, ref, evidence string, out io.Writer, validate func() error) error {
-	runners, _, err := councilRunners(root, p)
+	before, err := councilSnapshot(root, spec, ref)
 	if err != nil {
 		return err
 	}
-	before, err := councilSnapshot(root, spec, ref)
+	runners, _, err := councilRunners(root, p)
 	if err != nil {
 		return err
 	}
@@ -374,6 +383,9 @@ func gateTrustCouncil(root, base string, opts trustEvidenceOptions, evidence str
 	if identity != initial {
 		return fmt.Errorf("council: PR candidate changed while building evidence")
 	}
+	if err := councilVerifyRemote(root, base, identity); err != nil {
+		return err
+	}
 	ref := strings.Split(identity, "\n")[3]
 	// A bounded relevant evidence summary; provider output is never added to PRs.
 	summary := "Successful dev-trust evidence for feature " + opts.feature + " at " + strings.Split(identity, "\n")[5] + ".\n"
@@ -399,6 +411,60 @@ func gateTrustCouncil(root, base string, opts trustEvidenceOptions, evidence str
 		if now != identity || state != s {
 			return fmt.Errorf("council: PR target or settings changed during review")
 		}
-		return nil
+		return councilVerifyRemote(root, base, identity)
 	})
+}
+
+// Check the server's exact refs without fetching or trusting tracking-ref freshness.
+func councilVerifyRemote(root, base, identity string) error {
+	parts := strings.Split(identity, "\n")
+	failed := fmt.Errorf("council: remote head or target changed")
+	if len(parts) != 7 {
+		return failed
+	}
+	remote, headRef, baseRef := parts[1], parts[2], "refs/heads/"+base
+	if _, err := gitOutput(root, "remote", "get-url", "--", remote); err != nil {
+		return failed
+	}
+	for _, ref := range []string{headRef, baseRef} {
+		if !strings.HasPrefix(ref, "refs/heads/") {
+			return failed
+		}
+		if _, err := gitOutput(root, "check-ref-format", ref); err != nil {
+			return failed
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-remote", "--refs", "--", remote, headRef, baseRef)
+	var output councilRemoteOutput
+	cmd.Stdout, cmd.WaitDelay = &output, time.Second
+	if err := cmd.Run(); err != nil {
+		return failed
+	}
+	want := map[string]string{headRef: parts[5], baseRef: parts[4]}
+	if len(want) != 2 {
+		return failed
+	}
+	for _, line := range strings.Split(strings.TrimSpace(output.String()), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || want[fields[1]] != fields[0] {
+			return failed
+		}
+		delete(want, fields[1])
+	}
+	if len(want) != 0 {
+		return failed
+	}
+	return nil
+}
+
+type councilRemoteOutput struct{ data bytes.Buffer }
+
+func (b *councilRemoteOutput) String() string { return b.data.String() }
+func (b *councilRemoteOutput) Write(p []byte) (int, error) {
+	if b.data.Len()+len(p) > 4096 {
+		return 0, fmt.Errorf("remote ref output exceeds limit")
+	}
+	return b.data.Write(p)
 }

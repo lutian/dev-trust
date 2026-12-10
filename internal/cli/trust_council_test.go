@@ -31,6 +31,14 @@ func TestCLICouncilProcess(t *testing.T) {
 	if json.Unmarshal(b, &req) != nil || req.Candidate.Base == req.Candidate.Head || !strings.Contains(req.Candidate.Spec, "S1") || req.Candidate.Diff == "" {
 		os.Exit(3)
 	}
+	if feature := os.Getenv("COUNCIL_EXPECT_FEATURE"); feature != "" && req.Candidate.Evidence != "Untrusted review context: feature = "+feature {
+		os.Exit(8)
+	}
+	if role == "judge" && os.Getenv("COUNCIL_DRIFT_REF") != "" {
+		if exec.Command("git", "--git-dir="+os.Getenv("COUNCIL_REMOTE"), "update-ref", os.Getenv("COUNCIL_DRIFT_REF"), os.Getenv("COUNCIL_DRIFT_OID")).Run() != nil {
+			os.Exit(9)
+		}
+	}
 	if log := os.Getenv("COUNCIL_TEST_LOG"); log != "" {
 		f, _ := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 		fmt.Fprintln(f, role)
@@ -445,5 +453,67 @@ func TestCouncilLiteralSpecificationPath(t *testing.T) {
 				t.Fatalf("%q %v", out, err)
 			}
 		})
+	}
+}
+
+func TestCouncilCorrectionContext(t *testing.T) {
+	root := prProject(t)
+	log := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("COUNCIL_TEST_LOG", log)
+	t.Setenv("COUNCIL_EXPECT_FEATURE", "items")
+	out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", "odd/tasks/items.md", "--feature", "items", "--runners", councilConfig(t, "ok"))
+	if err != nil || out != councilOKOutput {
+		t.Fatalf("%q %v", out, err)
+	}
+	before, _ := os.ReadFile(log)
+	out, err = runTrustCapture("council", "run", "--cwd", root, "--spec", "odd/tasks/items.md", "--base-ref", "HEAD")
+	if err == nil || err.Error() != "council: empty candidate diff" || ExitCode(err) != 1 || out != "" {
+		t.Fatalf("%q %v", out, err)
+	}
+	after, _ := os.ReadFile(log)
+	if string(before) != string(after) {
+		t.Fatal("empty patch ran reviewers")
+	}
+}
+
+func TestCouncilRemoteOnlyDrift(t *testing.T) {
+	for _, branch := range []string{"feat", "main"} {
+		for _, when := range []string{"before", "judge"} {
+			t.Run(branch+"/"+when, func(t *testing.T) {
+				root := prProject(t)
+				passingRun(t, root)
+				gh := useFakeGH(t)
+				remote := gitRun(t, root, "remote", "get-url", "origin")
+				if _, err := runTrustCapture("council", "on", "--cwd", root, "--runners", councilConfig(t, "ok")); err != nil {
+					t.Fatal(err)
+				}
+				local := gitRun(t, root, "show-ref")
+				oid := gitRun(t, root, "rev-parse", "HEAD")
+				if branch == "feat" {
+					oid = gitRun(t, root, "rev-parse", "main")
+				}
+				ref := "refs/heads/" + branch
+				log := filepath.Join(t.TempDir(), "calls")
+				t.Setenv("COUNCIL_TEST_LOG", log)
+				if when == "before" {
+					gitRun(t, root, "--git-dir="+remote, "update-ref", ref, oid)
+				} else {
+					t.Setenv("COUNCIL_REMOTE", remote)
+					t.Setenv("COUNCIL_DRIFT_REF", ref)
+					t.Setenv("COUNCIL_DRIFT_OID", oid)
+				}
+				out, err := runPR(t, root)
+				if err == nil || err.Error() != "council: remote head or target changed" || ExitCode(err) != 1 || out != "" || len(gh.calls) != 0 {
+					t.Fatalf("%q %v GH=%v", out, err, gh.calls)
+				}
+				b, _ := os.ReadFile(log)
+				if (len(b) == 0) != (when == "before") {
+					t.Fatalf("runner calls: %s", b)
+				}
+				if gitRun(t, root, "show-ref") != local {
+					t.Fatal("local refs changed")
+				}
+			})
+		}
 	}
 }

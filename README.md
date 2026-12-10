@@ -96,7 +96,8 @@ Manual `run` requires a clean checkout (including untracked files), a nonempty
 committed diff at HEAD, and a committed regular specification file inside the
 checkout. It reads specification bytes from that commit, not a mutable local
 snapshot. `--base-ref` selects the merge base with HEAD; the default is `HEAD^`.
-`--feature` is an optional label, not a scope filter. The council sees only that
+`--feature` is passed as labeled untrusted context in the candidate's `evidence`,
+not as a scope filter. The council sees only that
 diff, specification and, for PRs, a bounded successful-evidence summary: **not the
 whole repository or running application**. It cannot prove behavior or replace
 tests. Large candidates over 512 KiB fail; split the work for manual review, not
@@ -108,8 +109,13 @@ existing evidence generation and before calling `gh`. Approval or approval with
 notes allows creation; blocked, incomplete, malformed or failed runners stop it.
 The PR candidate is always the target branch's merge base to expected HEAD,
 resolved from the feature upstream's remote target ref (which must be available
-locally); a narrower evidence `--base-ref` cannot shrink it. No automatic fetch
-occurs. HEAD, cleanliness, target/base, branch, upstream and settings are checked
+locally); a narrower evidence `--base-ref` cannot shrink it. Enabled PR runs also
+use a read-only, bounded `git ls-remote` lookup of the configured upstream remote's
+exact head and target refs after evidence and again after review; missing,
+ambiguous, failed or changed refs block. No automatic fetch or checkout occurs.
+This is not atomic server enforcement: refs can change after the final lookup,
+and direct `gh` remains outside this gate. HEAD, cleanliness, target/base, branch,
+upstream and settings are checked
 again after runners return; drift requires fresh evidence/review. Raw model
 output is **never automatically published** in PR bodies or comments. Manual
 `council run` and non-JSON PR runs print the judge's local report after candidate
