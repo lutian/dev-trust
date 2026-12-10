@@ -124,6 +124,13 @@ func TestRun(t *testing.T) {
 			if err != nil || got.Verdict != tc.verdict || len(got.Reviews) != tc.count {
 				t.Fatalf("got %+v, %v", got, err)
 			}
+			wantSummary := "Candidate passed"
+			if tc.scenario == "requirement" || tc.scenario == "marked-requirement" {
+				wantSummary = "Blocked: the business review found a requirement failure."
+			}
+			if got.Summary != wantSummary {
+				t.Fatalf("strict summary changed: got %q, want %q", got.Summary, wantSummary)
+			}
 			if (tc.scenario == "requirement" || tc.scenario == "marked-requirement") && !strings.Contains(strings.Join(got.Blockers, "\n"), "Requirement failure at flow.go:12:") {
 				t.Fatalf("missing mandatory blocker: %+v", got)
 			}
