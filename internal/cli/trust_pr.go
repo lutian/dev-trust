@@ -105,9 +105,19 @@ func openTrustPR(opts trustEvidenceOptions, base, title string, stdout io.Writer
 			head = name
 		}
 	}
+	// Bind review to the candidate checked above, even if evidence generation
+	// or a runner changes refs in the meantime. Off retains the existing path.
+	councilIdentity, councilIdentityErr := councilPRIdentity(root, base)
 	evidence, err := buildTrustEvidence(opts, stdout)
 	if err != nil {
 		return trustPROpened{missing: evidence.Missing}, err
+	}
+	councilOut := stdout
+	if opts.json {
+		councilOut = io.Discard
+	}
+	if err := gateTrustCouncil(root, base, opts, evidence.Dir, councilOut, councilIdentity, councilIdentityErr); err != nil {
+		return trustPROpened{}, err
 	}
 	if title == "" {
 		subject, err := gitOutput(root, "log", "-1", "--format=%s")

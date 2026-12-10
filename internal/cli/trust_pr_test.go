@@ -38,6 +38,7 @@ func useFakeGH(t *testing.T) *fakeGH {
 // prProject is an evidence project on branch feat, pushed to a local remote.
 func prProject(t *testing.T) string {
 	t.Helper()
+	councilHome(t)
 	root := evidenceProject(t)
 	gitRun(t, root, "branch", "-M", "main")
 	remote := filepath.Join(t.TempDir(), "remote.git")

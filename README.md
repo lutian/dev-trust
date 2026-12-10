@@ -63,6 +63,128 @@ The same decision runs in four places:
 
 The agent never merges. A pull request is opened only with your authorization, and you merge.
 
+## Optional local review council
+
+The council is **off by default**, independent of `dev-trust on/off`. An operator
+chooses and approves five runner commands (four specialists and a judge), their
+provider setup, credentials, pricing and data-sharing policy **before** enabling
+it. No provider is bundled or automatically configured. Repository files never
+select executables or runner arguments.
+
+```bash
+# The JSON lives OUTSIDE the checkout, including after resolving symlinks.
+dev-trust council run --cwd . --spec odd/tasks/items.md --base-ref main \
+  --runners /absolute/operator-config/council.json
+# Enable only this user's checkout; other users and clones remain off.
+dev-trust council on --cwd . --runners /absolute/operator-config/council.json
+dev-trust council status --cwd .
+# Enabled manual runs can reuse the saved runners.
+dev-trust council run --cwd . --spec odd/tasks/items.md --feature items --base-ref main
+dev-trust council off --cwd .
+```
+
+`on`, `off` and `status` print `council: on` or `council: off`. Settings are
+0600 atomic files under the OS user config directory, in
+`dev-trust/council/<SHA256-of-canonical-checkout-path>.json` (0700 directories
+when created). Missing settings mean off; malformed settings fail closed, even
+for `off`. Fix malformed local settings explicitly rather than silently disabling
+a gate. Turning off retains the path but does not reuse it for manual runs: pass
+`--runners` explicitly while off. Rejected runner configuration leaves the toggle
+unchanged. Runner configuration is reloaded for each review.
+
+Manual `run` requires a clean checkout (including untracked files), a nonempty
+committed diff at HEAD, and a committed regular specification file inside the
+checkout. It reads specification bytes from that commit, not a mutable local
+snapshot. `--base-ref` selects the merge base with HEAD; the default is `HEAD^`.
+`--feature` is an optional label, not a scope filter. The council sees only that
+diff, specification and, for PRs, a bounded successful-evidence summary: **not the
+whole repository or running application**. It cannot prove behavior or replace
+tests. Large candidates over 512 KiB fail; split the work for manual review, not
+by narrowing the PR gate. Mode `new` uses agent-first greenfield architecture
+instructions, `legacy` uses legacy guidance, and uninitialized projects are neutral.
+
+When enabled, **only `dev-trust pr`** runs this additional gate, after successful
+existing evidence generation and before calling `gh`. Approval or approval with
+notes allows creation; blocked, incomplete, malformed or failed runners stop it.
+The PR candidate is always the target branch's merge base to expected HEAD,
+resolved from the feature upstream's remote target ref (which must be available
+locally); a narrower evidence `--base-ref` cannot shrink it. No automatic fetch
+occurs. HEAD, cleanliness, target/base, branch, upstream and settings are checked
+again after runners return; drift requires fresh evidence/review. Raw model
+output is **never automatically published** in PR bodies or comments. Manual
+`council run` and non-JSON PR runs print the judge's local report after candidate
+revalidation: `council: approved`, `council: approved_with_notes` or
+`council: blocked`, the executive summary, and all three sections (blocking
+problems, recommended improvements, suggested changes). Empty sections say
+`None.`. A blocked review prints its report before returning `council: blocked`
+as an error. Invalid or stale reviews print no council report. `pr --json`
+remains a single machine-readable response without review text.
+
+The local report is bounded below 64 KiB: summary and individual items are
+limited to 256 Unicode code points, with at most six items per section.
+`[truncated]` and an omitted-item count disclose clipping. Model-supplied values
+are quoted with ASCII escaping, so newlines, terminal escape sequences and
+Unicode direction controls cannot forge report headings or manipulate the
+terminal. The report is local feedback, not automatically applied code or
+published evidence. Success exits 0, review/configuration failures exit 1 and
+usage errors exit 2.
+
+This is opt-in **local** defense, not a GitHub ruleset: raw `gh`, APIs, other
+checkouts and users bypass it. Existing hooks, `check`, `gate`, `verify` and CI do
+not acquire this council gate. Execution is **not sandboxed**: runners inherit
+the environment and can access files and the network with your user's privileges.
+Approve their executable paths and argv; use read-only provider setup where
+possible. Treat repository text and provider output as untrusted. The council is
+for defensive review, not exploit reproduction.
+
+### Operator runner protocol
+
+Use one JSON object with exactly these five keys, each an argv array whose first
+item is an absolute executable path (no shell expansion):
+
+```json
+{
+  "security": ["/absolute/bin/review-adapter", "--role", "security"],
+  "performance": ["/absolute/bin/review-adapter", "--role", "performance"],
+  "architecture": ["/absolute/bin/review-adapter", "--role", "architecture"],
+  "business": ["/absolute/bin/review-adapter", "--role", "business"],
+  "judge": ["/absolute/bin/review-adapter", "--role", "judge"]
+}
+```
+
+The file is limited to 64 KiB. Each role starts in a fresh temporary directory,
+receives one JSON request on **stdin**, and must emit exactly one JSON response
+on **stdout**, no banners or Markdown fences. Each invocation has a two-minute
+timeout and a 64 KiB stdout cap. Stderr is not forwarded into PR-facing errors.
+Request fields: `schema: "dev-trust.council/v1"`, `role`, `instructions`,
+`candidate: {mode, base, head, diff, spec, evidence?}`. Specialist requests contain
+no other reviews; the judge also receives `reviews`, the four specialist results.
+
+Specialist response:
+
+```json
+{"status":"complete","findings":[],"limitations":"Diff-only review"}
+```
+
+Use `status: "incomplete"` when unable to review (fails closed). Each finding
+needs nonempty `class`, `location`, `detail`, `remediation`. Security and
+performance classes: `critical`, `high`, `medium`, `low`; architecture:
+`refactor_recommended`, `optional_improvement`; business: `requirement_failure`, `rule_gap`,
+`ambiguity`. A business `requirement_failure` or literal `[FALHA DE REQUISITO]`
+in its detail always blocks, even if the judge tries to approve.
+
+Judge response (all arrays required):
+
+```json
+{"verdict":"approved_with_notes","summary":"Reviewed the candidate","blockers":[],"recommendations":["Follow up on the noted limitation"],"suggested_changes":[]}
+```
+
+Verdicts are `approved`, `approved_with_notes` (requires recommendations), or
+`blocked` (requires blockers; approvals must not contain blockers). Missing required,
+unknown, duplicate or inconsistent response fields fail closed. Adapters must
+translate provider output into this protocol and must not log credentials or
+publish the supplied code/specification without the operator's consent.
+
 ## Requirements
 
 | Need | When |
