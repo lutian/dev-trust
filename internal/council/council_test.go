@@ -34,7 +34,11 @@ func TestCouncilProcess(t *testing.T) {
 		if len(input.Reviews) != 4 {
 			os.Exit(2)
 		}
-		if scenario == "invalid-verdict" {
+		if scenario == "duplicate-verdict" {
+			fmt.Print(`{"verdict":"blocked","verdict":"approved","summary":"Candidate passed","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+		} else if scenario == "alias-verdict" {
+			fmt.Print(`{"verdict":"blocked","VERDICT":"approved","summary":"Candidate passed","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+		} else if scenario == "invalid-verdict" {
 			fmt.Print(`{"verdict":"maybe","summary":"unknown"}`)
 		} else {
 			fmt.Print(`{"verdict":"approved_with_notes","summary":"Candidate passed","blockers":[],"recommendations":["Follow up"],"suggested_changes":[]}`)
@@ -49,6 +53,18 @@ func TestCouncilProcess(t *testing.T) {
 		switch {
 		case role == "business" && scenario == "requirement":
 			fmt.Print(`{"status":"complete","findings":[{"class":"requirement_failure","location":"flow.go:12","detail":"Requirement absent","remediation":"Implement the rule"}]}`)
+		case role == "business" && scenario == "marked-requirement":
+			fmt.Print(`{"status":"complete","findings":[{"class":"rule_gap","location":"flow.go:12","detail":"[FALHA DE REQUISITO] Missing rule","remediation":"Implement the rule"}]}`)
+		case role == "security" && scenario == "duplicate-status":
+			fmt.Print(`{"status":"incomplete","status":"complete","findings":[]}`)
+		case role == "security" && scenario == "alias-status":
+			fmt.Print(`{"status":"incomplete","STATUS":"complete","findings":[]}`)
+		case role == "business" && scenario == "duplicate-finding":
+			fmt.Print(`{"status":"complete","findings":[{"class":"requirement_failure","class":"rule_gap","location":"flow.go:12","detail":"Missing rule","remediation":"Implement the rule"}]}`)
+		case role == "business" && scenario == "alias-finding":
+			fmt.Print(`{"status":"complete","findings":[{"class":"requirement_failure","CLASS":"rule_gap","location":"flow.go:12","detail":"Missing rule","remediation":"Implement the rule"}]}`)
+		case role == "security" && scenario == "deep-json":
+			fmt.Print(`{"findings":` + strings.Repeat("[", 65) + `0` + strings.Repeat("]", 65) + `,"status":"complete"}`)
 		case role == "business" && scenario == "incomplete":
 			fmt.Print(`{"status":"incomplete","findings":[],"limitations":"Missing context"}`)
 		case role == "security" && scenario == "malformed":
@@ -73,6 +89,14 @@ func TestRun(t *testing.T) {
 	}{
 		{"ok", "approved_with_notes", "", 4},
 		{"requirement", "blocked", "", 4},
+		{"marked-requirement", "blocked", "", 4},
+		{"duplicate-status", "", "security runner: expected valid response JSON", 0},
+		{"alias-status", "", "security runner: expected valid response JSON", 0},
+		{"duplicate-finding", "", "business runner: expected valid response JSON", 0},
+		{"alias-finding", "", "business runner: expected valid response JSON", 0},
+		{"duplicate-verdict", "", "judge runner: expected valid response JSON", 0},
+		{"alias-verdict", "", "judge runner: expected valid response JSON", 0},
+		{"deep-json", "", "security runner: expected valid response JSON", 0},
 		{"incomplete", "", "business review incomplete: Missing context", 0},
 		{"malformed", "", "security: invalid review", 0},
 		{"invalid-verdict", "", "judge: invalid verdict", 0},
@@ -100,7 +124,7 @@ func TestRun(t *testing.T) {
 			if err != nil || got.Verdict != tc.verdict || len(got.Reviews) != tc.count {
 				t.Fatalf("got %+v, %v", got, err)
 			}
-			if tc.scenario == "requirement" && !strings.Contains(strings.Join(got.Blockers, "\n"), "flow.go:12") {
+			if (tc.scenario == "requirement" || tc.scenario == "marked-requirement") && !strings.Contains(strings.Join(got.Blockers, "\n"), "Requirement failure at flow.go:12:") {
 				t.Fatalf("missing mandatory blocker: %+v", got)
 			}
 		})
