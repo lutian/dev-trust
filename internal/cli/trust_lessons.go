@@ -120,7 +120,7 @@ func trustLessons(root string, cfg trust.Config, baseRef string) ([]trustLesson,
 		}
 		var bugs []string
 		for _, r := range run.Results {
-			if !r.Passed && !r.Environment && !r.Interrupted && !trustTimeoutPassedLater(root, cfg, run, r.Name, names[i+1:], runs) {
+			if !r.Passed && !r.Environment && !r.Interrupted && !trustFailurePassedLater(root, cfg, run, r.Name, names[i+1:], runs) {
 				bugs = append(bugs, fmt.Sprintf("%s failed: %s", r.Name, firstLine(r.Detail)))
 			}
 		}
@@ -154,18 +154,14 @@ func trustLessons(root string, cfg trust.Config, baseRef string) ([]trustLesson,
 	return lessons, nil
 }
 
-// trustTimeoutPassedLater reports whether driver timed out in run and a
-// later run, oldest first in later, ran it again and passed on a commit
-// whose change from run's commit cannot change what the driver does (see
-// trustInertFile). Such a timeout was a slow host and needs only that rerun;
-// a timeout the code had to change to pass is a bug.
-func trustTimeoutPassedLater(root string, cfg trust.Config, run trustRunReport, driver string, later []string, runs map[string]trustRunReport) bool {
-	timedOut := false
-	for _, r := range run.Results {
-		// Reports written before TimedOut existed say it only in Detail.
-		timedOut = timedOut || (r.Name == driver && (r.TimedOut || strings.HasPrefix(r.Detail, "timed out after ")))
-	}
-	if !timedOut || run.Dirty {
+// trustFailurePassedLater reports whether driver failed in run and a later
+// run, oldest first in later, passed it on the same code: run's commit, or
+// one whose change from it cannot change what the driver does (see
+// trustInertFile). Reruns that fail again on that same code do not count
+// against it. Such a failure was the host (slow, a device not ready) and
+// needs only the rerun; a failure the code had to change to pass is a bug.
+func trustFailurePassedLater(root string, cfg trust.Config, run trustRunReport, driver string, later []string, runs map[string]trustRunReport) bool {
+	if run.Dirty {
 		return false
 	}
 	for _, name := range later {
@@ -177,30 +173,41 @@ func trustTimeoutPassedLater(root string, cfg trust.Config, run trustRunReport, 
 			if r.Name != driver || r.Interrupted || r.Environment {
 				continue
 			}
-			if !r.Passed {
-				return false
-			}
 			// A reused pass proves the commit it first ran on.
 			tested := next.Commit
 			if r.ReusedCommit != "" {
 				tested = r.ReusedCommit
 			}
-			if tested == run.Commit || exec.Command("git", "-C", root, "merge-base", "--is-ancestor", run.Commit, tested).Run() != nil {
+			if !trustSameCode(root, cfg, run.Commit, tested) {
 				return false
 			}
-			changed, err := gitOutput(root, "diff", "--name-only", "--no-renames", run.Commit, tested)
-			if err != nil {
-				return false
+			if r.Passed {
+				return true
 			}
-			for _, file := range strings.Split(strings.TrimSpace(changed), "\n") {
-				if file != "" && !trustInertFile(cfg, file) {
-					return false
-				}
-			}
-			return true
 		}
 	}
 	return false
+}
+
+// trustSameCode reports whether tested is commit, or a later commit whose
+// change from it touches only inert files.
+func trustSameCode(root string, cfg trust.Config, commit, tested string) bool {
+	if tested == commit {
+		return true
+	}
+	if exec.Command("git", "-C", root, "merge-base", "--is-ancestor", commit, tested).Run() != nil {
+		return false
+	}
+	changed, err := gitOutput(root, "diff", "--name-only", "--no-renames", commit, tested)
+	if err != nil {
+		return false
+	}
+	for _, file := range strings.Split(strings.TrimSpace(changed), "\n") {
+		if file != "" && !trustInertFile(cfg, file) {
+			return false
+		}
+	}
+	return true
 }
 
 // trustRunInBase reports whether run tested work the base already holds: a

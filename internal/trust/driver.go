@@ -243,8 +243,9 @@ type DriverResult struct {
 	// Interrupted marks the driver an interrupt (Ctrl-C) cut; its failure
 	// says nothing about the code.
 	Interrupted bool `json:"interrupted,omitempty"`
-	// TimedOut marks the driver its timeout stopped. A timeout that a later
-	// run passes with no code change in between was a slow host, not a bug.
+	// TimedOut marks the driver its timeout stopped. Like any failure, a
+	// timeout that a later run passes with no code change in between was the
+	// host, not a bug.
 	TimedOut bool `json:"timed_out,omitempty"`
 	// ReusedFrom and ReusedCommit name the earlier run (its directory) and
 	// the commit it tested when this passing result was reused because

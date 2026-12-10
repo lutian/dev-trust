@@ -149,6 +149,8 @@ func TestTrustEvidenceIgnoresBugsFoundBeforeTheBranch(t *testing.T) {
 func TestTrustDeliveryBlocksABugWithoutALesson(t *testing.T) {
 	root := scopedDeliveryProject(t, "app/items.yaml")
 	writeRun(t, root, time.Now().Add(-time.Minute), trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: false, Detail: "step get item 1: status 500, want 200", Artifacts: []string{"items.log"}})
+	fixTheBug(t, root)
+	commitAll(t, root, "fix the item read")
 	writeRun(t, root, time.Now(), trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true, Artifacts: []string{"items.log"}, Cases: []trust.CaseResult{{Name: "S1: get item 1 returns it", Passed: true}}})
 
 	decision := stopDecision(t, root)
@@ -234,6 +236,8 @@ func TestTrustDeliveryCountsABugRecordedUnderAnotherFeatureName(t *testing.T) {
 	root := scopedDeliveryProject(t, "app/items.yaml")
 	writeRun(t, root, time.Now().Add(-time.Minute), trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: false, Detail: "step get item 1: status 500, want 200", Artifacts: []string{"items.log"}})
 	moveRunsTo(t, root, "attempt1")
+	fixTheBug(t, root)
+	commitAll(t, root, "fix the item read")
 	writeRun(t, root, time.Now(), trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: true, Artifacts: []string{"items.log"}, Cases: []trust.CaseResult{{Name: "S1: get item 1 returns it", Passed: true}}})
 	decision := stopDecision(t, root)
 	if !strings.Contains(decision["reason"], "bug found by trust run") {
@@ -522,6 +526,62 @@ func TestTrustEvidenceNeedsOnlyARerunAfterATimeoutWithNoCodeChange(t *testing.T)
 	}
 	if evidence := evidenceFile(t, out); !strings.Contains(evidence, "No trust run on this branch found a bug.") {
 		t.Fatalf("EVIDENCE.md does not say no bug was found:\n%s", evidence)
+	}
+}
+
+func TestTrustEvidenceNeedsOnlyARerunAfterATimeoutTheSameCommitPasses(t *testing.T) {
+	root := lessonProject(t)
+	timedOutRun(t, root)
+	passingRun(t, root)
+
+	if out, err := runEvidence(t, root, "--risk", "Risk: none"); err != nil {
+		t.Fatalf("a timeout the same commit passed on rerun demanded a lesson: %v\n%s", err, out)
+	}
+}
+
+func TestTrustEvidenceNeedsOnlyARerunAfterAFailureTheSameCommitPasses(t *testing.T) {
+	root := lessonProject(t)
+	failingRun(t, root, false)
+	passingRun(t, root)
+
+	out, err := runEvidence(t, root, "--risk", "Risk: none")
+
+	if err != nil {
+		t.Fatalf("a failure the same commit passed on rerun demanded a lesson: %v\n%s", err, out)
+	}
+	if evidence := evidenceFile(t, out); !strings.Contains(evidence, "No trust run on this branch found a bug.") {
+		t.Fatalf("EVIDENCE.md does not say no bug was found:\n%s", evidence)
+	}
+}
+
+func TestTrustEvidenceNeedsOnlyARerunAfterAFailureTheSameCommitRepeatsThenPasses(t *testing.T) {
+	root := lessonProject(t)
+	failingRun(t, root, false)
+	writeRun(t, root, time.Now().Add(-30*time.Second),
+		trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: false, Detail: "step get item 1: status 500, want 200", Artifacts: []string{"items.log"}})
+	passingRun(t, root)
+
+	if out, err := runEvidence(t, root, "--risk", "Risk: none"); err != nil {
+		t.Fatalf("a failure the same commit passed on a later rerun demanded a lesson: %v\n%s", err, out)
+	}
+}
+
+func TestTrustEvidenceRequiresALessonForAFailureThatPassesOnlyAfterACodeChange(t *testing.T) {
+	root := lessonProject(t)
+	run := failingRun(t, root, false)
+	writeRun(t, root, time.Now().Add(-30*time.Second),
+		trust.DriverResult{Name: "items", Kind: trust.DriverHTTP, Passed: false, Detail: "step get item 1: status 500, want 200", Artifacts: []string{"items.log"}})
+	fixTheBug(t, root)
+	commitAll(t, root, "fix the item read")
+	passingRun(t, root)
+
+	out, err := runEvidence(t, root, "--risk", "Risk: none")
+
+	if err == nil {
+		t.Fatalf("a failure fixed in code passed without a lesson:\n%s", out)
+	}
+	if want := "bug found by trust run " + baseName(run); !strings.Contains(out, want) {
+		t.Fatalf("output lacks %q:\n%s", want, out)
 	}
 }
 

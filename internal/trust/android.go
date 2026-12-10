@@ -287,11 +287,12 @@ func (r *androidRun) settle() {
 // not an interrupt).
 func (r *androidRun) cut() bool { return errors.Is(r.ctx.Err(), context.Canceled) }
 
-// deviceMissing reports whether adb output says the device itself is gone,
-// as opposed to the app being refused.
+// deviceMissing reports whether adb output says the device itself is gone or
+// not ready yet (its package service still starting after boot), as opposed
+// to the app being refused.
 func deviceMissing(out string) bool {
 	out = strings.ToLower(out)
-	for _, sign := range []string{"device '", "no devices/emulators found", "device offline", "device not found"} {
+	for _, sign := range []string{"device '", "no devices/emulators found", "device offline", "device not found", "failure calling service package"} {
 		if strings.Contains(out, sign) && !strings.Contains(out, "install_failed") {
 			return true
 		}
