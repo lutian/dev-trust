@@ -423,6 +423,7 @@ func TestAndroidDriverMarksFailuresBeforeTheAppRunsAsEnvironment(t *testing.T) {
 		"emulator exits while booting":   {fake: &fakeAndroid{emulatorExits: true}, avd: "dev-trust-35"},
 		"device leaves during the build": {fake: &fakeAndroid{devices: "emulator-5554\tdevice\n", vanishOnBuild: true}},
 		"device gone at install":         {fake: &fakeAndroid{devices: "emulator-5554\tdevice\n", installOut: "adb: device 'emulator-5554' not found\n", installErr: errors.New("exit status 1")}},
+		"package service not ready yet":  {fake: &fakeAndroid{devices: "emulator-5554\tdevice\n", installOut: "Performing Streamed Install\nadb: failed to install app-debug.apk: cmd: Failure calling service package: Broken pipe (32)\n", installErr: errors.New("exit status 1")}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
