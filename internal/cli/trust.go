@@ -50,6 +50,7 @@ USAGE
   dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file>
               --risk <summary> [--base <branch>] [--title <title>]
               [--base-ref <ref>] [--json]
+  dev-trust council pr <github-pr-url> --runners <absolute-json> [--spec FILE] [--comment]
   dev-trust council run --cwd <project-root> --spec <file> [--feature <name>]
                     [--base-ref <ref>] [--runners <absolute-json>]
   dev-trust council on --cwd <project-root> --runners <absolute-json>
@@ -111,9 +112,11 @@ COMMANDS
             committed unchanged is a notice (awaiting_approval) instead: the
             pull request check decides it. A copy of an earlier version of a
             skill dev-trust ships is a skill-outdated notice
-  council   Opt-in local defensive review: run independently, or on/off to gate
-            only pr after evidence. See README for operator runner schema,
-            provider costs/data sharing and diff-only limitations.
+  council   Defensive review: pr <github-pr-url> needs no clone or --cwd;
+            explicit --runners required, --spec overrides description criteria,
+            otherwise partial (no business validation). --comment explicitly
+            posts an informational report, never a formal review. Local run and
+            on/off gates remain separate. See README for runner/data policy.
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell
@@ -493,6 +496,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 		return nil
 	}
 	if args[0] == "council" {
+		if len(args) > 1 && args[1] == "pr" {
+			return runTrustCouncilRemote(args, stdout)
+		}
 		return runTrustCouncil(args, stdout)
 	}
 	if args[0] == "hooks" {

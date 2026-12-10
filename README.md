@@ -143,6 +143,87 @@ Approve their executable paths and argv; use read-only provider setup where
 possible. Treat repository text and provider output as untrusted. The council is
 for defensive review, not exploit reproduction.
 
+### Review a GitHub PR without a clone
+
+```bash
+# From any directory; no clone, checkout, worktree or local trust config needed.
+dev-trust council pr https://github.com/OWNER/REPO/pull/123 \
+  --runners /absolute/operator-config/council.json
+# Explicit publication to that same PR (may notify participants):
+dev-trust council pr https://github.com/OWNER/REPO/pull/123 \
+  --runners /absolute/operator-config/council.json --comment
+# Operator criteria take precedence over the PR description:
+dev-trust council pr https://github.com/OWNER/REPO/pull/123 \
+  --runners /absolute/operator-config/council.json --spec /path/to/requirements.md
+```
+
+Only open **GitHub.com** PRs with an inspectable textual patch are supported.
+URLs must be HTTPS, with no credentials, query or fragment. Binary, patchless,
+truncated or unsupported diffs fail closed. This command does not clone or
+execute PR code, run tests, install dependencies, or create a worktree. It invokes
+only `gh` and the operator-selected model runners; runners are **not sandboxed**.
+Local `council on/off` settings are neither read nor changed. Explicit absolute
+`--runners` is mandatory and validated before network access, using the same
+five-role runner protocol below. `dev-trust` does not ship the example
+`review-adapter`; list trusted executable paths in your `council.json`.
+
+`--spec FILE` reads a local nonempty regular file (at most 512 KiB, bounded
+during reading); invalid explicit files fail rather than falling back. Otherwise
+the description uses this deliberately conservative grammar:
+
+- Strip HTML comments (`<!--` through `-->`, or end of input if unclosed).
+  Ignore triple-backtick/tilde fenced regions.
+- After trimming whitespace and case-folding, a heading must equal exactly
+  `## Acceptance criteria` or `## Critérios de aceite`. Any following line
+  starting with `#` ends that section (another recognized heading starts one).
+- Only single-line bullets `-`, `+`, `*` or decimal-number markers `1.` /
+  `1)`, followed by ASCII spaces, count. An optional `[ ]`, `[x]` or `[X]`
+  checkbox followed by spaces is removed for validation. At least three
+  whitespace-separated words containing letters are required.
+- Reject items containing `<`, `>`, backticks or tildes, or starting with
+  TODO, TBD, N/A, none, not applicable, placeholder, a definir or não se aplica
+  (case-insensitive, at a word boundary). Empty, comment-only, fenced,
+  placeholder-only and prose-only sections do not establish requirements.
+- The qualifying original bullet lines, joined with newlines, become the spec.
+  Continuation lines and surrounding prose are not inferred as requirements.
+  Use an explicit spec for criteria outside this narrow grammar.
+
+With criteria, the unchanged strict four-specialist review runs, including
+business validation. Without criteria, only security, performance and
+architecture plus the judge run: the verdict is **partial**, never full approval,
+and explicitly says business requirements were not validated. Real technical
+blockers remain **blocked** with that same disclosure; requirement failures in
+strict review also remain blocked. Neither outcome is proof of correctness.
+
+The terminal report includes the reviewed head/base SHAs, verdict, summary,
+blocking problems, recommendations and suggestions. `--comment` publishes this
+informational report even for partial or blocked verdicts, as one general comment
+on the same PR, **not** GitHub approve/request-changes and never a merge decision.
+Model values are clipped, ASCII-quoted and confined to an indented Markdown code
+block, so mentions, links, HTML, Markdown and control sequences are inert.
+A successful publication prints the validated comment URL.
+
+Install and authenticate `gh` for github.com: metadata/diff access is required
+(including access to private repositories); `--comment` additionally needs
+permission to create issue comments (for example Issues or Pull requests write
+with a fine-grained token, subject to repository policy). PR title, description,
+patch and selected spec are sent to your configured providers: private source
+may leave GitHub and your machine, incur costs and be retained under provider
+policies. Approve that sharing and runner privileges first.
+
+Metadata is pinned around fetching the patch and revalidated after review and
+before publication/display; changed inputs suppress a stale report or POST.
+GitHub provides **no atomic preflight/post guarantee**: a PR can change between
+the check and POST. If publication succeeded but revalidation fails, the error
+includes the posted comment URL without displaying a stale verdict. A failed or
+ambiguous comment attempt is never retried automatically; **inspect the PR before
+rerunning** to avoid duplicates. Rerunning
+with `--comment` is a new publication request.
+
+Exit codes: **0** completed partial/approval (not permission to merge), **1**
+blocked or any fetch/review/revalidation/publication failure, **2** invalid usage.
+Without `--comment` there is no POST. Existing local review/gates are unchanged.
+
 ### Operator runner protocol
 
 Use one JSON object with exactly these five keys, each an argv array whose first
