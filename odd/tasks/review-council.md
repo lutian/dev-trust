@@ -1,5 +1,5 @@
 Objective: an opt-in review council for dev-trust.
-Branch: feat/review-council · Delivery: ask-on-risk · Tests: go test ./...
+Branch: feat/review-council · Delivery: feature-branch-chain · Tests: go test ./...
 
 ## Specs
 
@@ -8,11 +8,13 @@ Branch: feat/review-council · Delivery: ask-on-risk · Tests: go test ./...
 - S3: “pode analisar os prompts e propor melhoras nos mesmos, por exemplo, no agente que valida o código, se o código for criado do zero, a regra é que seja otimizado para agentes (não para humanos) então o prompt deveria variar porque é provável que não passe do jeito que está para esses casos”
 - S4: “Qualquer apontamento marcado como [FALHA DE REQUISITO] pelo Agente 4 é automaticamente um problema bloqueante na seção 1.”
 - S5: “Um CLI configurável por papel (recomendado)” and “Aprovado ou aprovado com ressalvas (recomendado)”.
+- S6: “ok, quando finalizar pode adicionar no readme um apartado com o council e subir a main do repo” · “Via PR para a main (recomendado)” · “PRs encadeados numa branch de integração”.
 
 ## Tasks
 
-- T1 · S1, S3, S4, S5 · inline · in progress · Council protocol, execution, prompts and tests · commit pending.
-- T2 · S2, S5 · inline · pending · CLI, local settings, PR integration, tests and documentation · commit pending.
+- T1 · S1, S3, S4, S5 · inline + bounded correction worker · done · Engine `341d12a`, correction `f6f118b`; independent recheck and native acknowledgement passed.
+- T2 · S2, S5, S6 · bounded worker (context backstop) · done · CLI, local settings, PR integration, tests and documentation · `71ff4d3`, correction `06dddf4`; all final checks passed.
+- T3 · S6 · inline · in progress · Publish chained PRs and integrate into main only when required checks and reviews pass.
 
 ## Log
 
@@ -107,3 +109,19 @@ Formato obrigatório da resposta:
 pode analisar os prompts e propor melhoras nos mesmos, por exemplo, no agente que valida o código, se o código for criado do zero, a regra é que seja otimizado para agentes (não para humanos) então o prompt deveria variar porque é provável que não passe do jeito que está para esses casos
 
 L2 — Selected separately: “Um CLI configurável por papel (recomendado)” and “Aprovado ou aprovado com ressalvas (recomendado)”. Forecast: two local work units around 400 authored lines each. Engram mirror pending: no callable memory tool.
+
+L3 — Boundary: `dev-trust pr` after successful evidence generation, before GitHub creation; raw `gh`/API do not go through this gate. Tool choice, secrets and read-only provider setup remain operator responsibilities. Review exact PR scope and reject stale evidence/candidate rather than approve a narrowed or moved PR by mistake.
+
+L4 — T1: `go test ./internal/council` observed RED (package missing), GREEN after engine. Slice `341d12a` (501 lines including this task document) received review acknowledgement `review-a2416e435946ba39`. Independent isolated verification confirmed role isolation and found two fail-open cases (duplicate JSON status and literal business requirement-failure marker with inconsistent classification); reproduce and fix before completing T1.
+
+L5 — Bounded correction commit `f6f118b` reproduced seven new protocol scenarios as RED and passed all 13 focused scenarios after the fix. Parent reran `go test ./internal/council` and `git diff --check` (both exit 0); isolated blocker recheck launched. Committed correction assessed high, due by risk item 2.
+
+L6 — Isolated T1 recheck: both prior blockers and two valid controls passed, and `go build ./internal/council` passed. The committed correction review closed (`review-0e3e88ec1ea72b86`). Start T2.
+
+L7 — “ok, quando finalizar pode adicionar no readme um apartado com o council e subir a main do repo” · “Via PR para a main (recomendado)” · “PRs encadeados numa branch de integração”. Target `github.com/lutian/dev-trust`, protected `main`; active rules observed: deletion and non-fast-forward restrictions. No local contribution template or remote Actions workflows observed. No remote branches published yet.
+
+L8 — T2 initial worker reproduced absent command as RED, then passed `go test ./internal/cli -run 'TestCouncil|TestRunTrustPR' -count=1 -v` and council package tests. Parent found missing actionable local judge report and requested focused correction; no T2 completion yet.
+
+L9 — Initial full `go test ./...` passed (~2m29s). Local-report correction reproduced missing output (RED), then passed focused CLI tests (GREEN), including escaped/clipped report, blocked feedback, JSON isolation and stale-output suppression. Committed-slice assessment, isolated verification and final full suite are next. Under the chosen chain, the tracker starts at engine `341d12a`, followed by a failure-validation child at `f6f118b` and a CLI/PR integration child; the latter stays cohesive with its public tests and documentation even if above the advisory review size. No repo size-exception label requirement observed.
+
+L10 — Independent initial T2 verification and full test/build passed on `71ff4d3`. Native review required empty-diff rejection, manual feature context, and checking actual remote head and target refs; correction plan 185 diff lines, actual 156 lines. `06dddf4` passed worker focused tests with local bare remotes and fake GH and received native acknowledgement `review-2c1297f8ad47da69`. Final test/build and isolated recheck on corrected commit passed (`go test ./...`, `go build ./...`, `git diff --check`; isolated 8/8 independent cases). No real provider was used. PR-by-URL without a checkout was discussed as a separate capability; no authorization to implement it was inferred.

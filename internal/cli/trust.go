@@ -50,6 +50,10 @@ USAGE
   dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file>
               --risk <summary> [--base <branch>] [--title <title>]
               [--base-ref <ref>] [--json]
+  dev-trust council run --cwd <project-root> --spec <file> [--feature <name>]
+                    [--base-ref <ref>] [--runners <absolute-json>]
+  dev-trust council on --cwd <project-root> --runners <absolute-json>
+  dev-trust council <off|status> --cwd <project-root>
   dev-trust prune --cwd <project-root> --feature <name> [--base <branch>]
   dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file>
                 [--iterations 1-3] [--agent claude-code|cursor|codex] [--full] [--json]
@@ -107,6 +111,9 @@ COMMANDS
             committed unchanged is a notice (awaiting_approval) instead: the
             pull request check decides it. A copy of an earlier version of a
             skill dev-trust ships is a skill-outdated notice
+  council   Opt-in local defensive review: run independently, or on/off to gate
+            only pr after evidence. See README for operator runner schema,
+            provider costs/data sharing and diff-only limitations.
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell
@@ -378,7 +385,7 @@ features or drivers, moving a feature with its files and removing a feature
 whose files are gone pass.
 `
 
-const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--approved-by <login>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> [--json] | dev-trust run --cwd <project-root> --feature <name> [--changed] [--fresh] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] [--approved-by <login>] | dev-trust verify --cwd <project-root> [--json] | dev-trust pr --cwd <project-root> ... | dev-trust prune --cwd <project-root> --feature <name> [--base <branch>] | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
+const trustUsage = "usage: dev-trust <on|off> --cwd <project-root> | dev-trust <init|status> --cwd <project-root> | dev-trust check --cwd <project-root> [--base-ref <ref>] [--approved-by <login>] [--json] | dev-trust baseline --cwd <project-root> --tighten | dev-trust hooks <install|uninstall> --cwd <project-root> | dev-trust pre-push --cwd <project-root> [--remote <name>] | dev-trust env <up|down> --cwd <project-root> --feature <name> [--json] | dev-trust run --cwd <project-root> --feature <name> [--changed] [--fresh] [--base-ref <ref>] [--json] | dev-trust kit <list|show|save|apply> ... | dev-trust ci init --cwd <project-root> ... | dev-trust evidence --cwd <project-root> --feature <name> --spec <spec-file> ... | dev-trust gate --cwd <project-root> --feature <name> [--base-ref <ref>] [--approved-by <login>] | dev-trust verify --cwd <project-root> [--json] | dev-trust pr --cwd <project-root> ... | dev-trust council <run|on|off|status> --cwd <project-root> ... | dev-trust prune --cwd <project-root> --feature <name> [--base <branch>] | dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file> ... | dev-trust stop-hook --agent <claude-code|codex|cursor> | dev-trust session-hook --agent <codex|cursor>"
 
 type trustOptions struct {
 	json    bool
@@ -484,6 +491,9 @@ func RunTrust(args []string, stdout io.Writer) error {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help")) {
 		_, _ = io.WriteString(stdout, trustHelp)
 		return nil
+	}
+	if args[0] == "council" {
+		return runTrustCouncil(args, stdout)
 	}
 	if args[0] == "hooks" {
 		return runTrustHooks(args, stdout)
