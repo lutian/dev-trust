@@ -126,6 +126,29 @@ func TestRun(t *testing.T) {
 	}
 }
 
+func TestSourceGapReportIsOutputOnly(t *testing.T) {
+	machineGaps := "Contexto de código incompleto:\n[" + "source_missing" + "] src/dep.js"
+	displayGaps := "Contexto de código incompleto:\nsrc/dep.js: Código ausente, indisponível ou arquivo não regular."
+	candidate := council.Candidate{Mode: "greenfield", Diff: "candidate patch", Spec: "acceptance criteria",
+		SourceGaps: machineGaps, SourceGapReport: displayGaps}
+	encoded, err := json.Marshal(candidate)
+	var wire struct {
+		SourceGaps string `json:"source_gaps"`
+	}
+	if err == nil {
+		err = json.Unmarshal(encoded, &wire)
+	}
+	if err != nil || wire.SourceGaps != machineGaps || strings.Contains(string(encoded), displayGaps) {
+		t.Fatalf("model input must carry stable evidence but omit display text: %s %v", encoded, err)
+	}
+
+	runners := fixtureRunners(t, trust.ProviderClaudeCode, "TestCouncilProcess", "ok")
+	got, err := council.Run(context.Background(), candidate, runners)
+	if err != nil || got.Verdict != council.VerdictNeedsReview || !strings.Contains(got.Summary, displayGaps) || strings.Contains(got.Summary, machineGaps) {
+		t.Fatalf("localized details should appear only in the report: %+v %v", got, err)
+	}
+}
+
 func TestSourceCountsTowardInputBudget(t *testing.T) {
 	r := fixtureRunners(t, trust.ProviderClaudeCode, "TestCouncilProcess", "ok")
 	got, err := council.Run(context.Background(), council.Candidate{Diff: "candidate patch", Spec: "acceptance criteria", Source: strings.Repeat("\"", council.MaxInput/2)}, r)

@@ -218,23 +218,36 @@ func councilDescriptionCriteria(body string) string {
 	return strings.Join(criteria, "\n")
 }
 
-// Encode source before applying the input budget: JSON escaping and metadata
-// count too. Drop only complete files and explicitly disclose every omission.
+// Encode model evidence before applying the input budget. Localized report text is
+// kept outside the serialized candidate so translation cannot change source selection.
 func councilSourceCandidate(candidate *council.Candidate, source githubpr.SourceContext) error {
+	source.Gaps = append([]githubpr.SourceGap(nil), source.Gaps...)
 	for i := range source.Gaps {
-		source.Gaps[i].Reason = councilSourceReason(source.Gaps[i].Reason)
+		if source.Gaps[i].Code == "" {
+			source.Gaps[i].Code = githubpr.SourceGapCodeUnknown
+		}
 	}
 	for {
 		candidate.SourceGaps = ""
+		candidate.SourceGapReport = ""
 		for _, gap := range source.Gaps {
 			if !gap.Advisory {
+				code := gap.Code
 				if candidate.SourceGaps == "" {
 					candidate.SourceGaps = "Contexto de código incompleto:"
+					candidate.SourceGapReport = "Contexto de código incompleto:"
 				}
-				candidate.SourceGaps += "\n" + gap.Path + ": " + gap.Reason
+				label := "[" + string(code) + "]"
+				display := councilSourceReason(code, gap.Reason)
+				if gap.Path != "" {
+					label = gap.Path + " " + label
+					display = gap.Path + ": " + display
+				}
+				candidate.SourceGaps += "\n" + label
+				candidate.SourceGapReport += "\n" + display
 			}
 		}
-		// All disclosures, including advisory ones, remain untrusted model evidence.
+		// Full reason details and stable codes remain in the untrusted source JSON.
 		encoded, err := json.Marshal(source)
 		if err != nil {
 			return err
@@ -253,37 +266,39 @@ func councilSourceCandidate(candidate *council.Candidate, source githubpr.Source
 		}
 		last := source.Files[len(source.Files)-1]
 		source.Files = source.Files[:len(source.Files)-1]
-		source.Gaps = append(source.Gaps, githubpr.SourceGap{Path: last.Path, Reason: "Arquivo completo não incluído: limite de entrada codificada atingido."})
+		source.Gaps = append(source.Gaps, githubpr.SourceGap{Path: last.Path, Code: githubpr.SourceGapCodeEncodedInputBudget, Reason: "complete file omitted: encoded input budget reached"})
 	}
 }
 
-func councilSourceReason(reason string) string {
-	switch reason {
-	case "deleted at reviewed head; no head source":
+func councilSourceReason(code githubpr.SourceGapCode, reason string) string {
+	switch code {
+	case githubpr.SourceGapCodeDeletedAtHead:
 		return "Arquivo excluído no HEAD analisado; não há conteúdo nessa revisão."
-	case "source byte budget exhausted":
+	case githubpr.SourceGapCodeSourceByteBudget:
 		return "Limite de bytes do contexto de código atingido."
-	case "pinned commit unavailable":
+	case githubpr.SourceGapCodePinnedCommitUnavailable:
 		return "Commit fixado indisponível para leitura do contexto de código."
-	case "source file limit reached; remaining paths not read":
+	case githubpr.SourceGapCodeSourceFileLimit:
 		return "Limite de arquivos de contexto atingido; os caminhos restantes não foram lidos."
-	case "source missing, non-regular or unavailable":
+	case githubpr.SourceGapCodeSourceMissing:
 		return "Código ausente, indisponível ou arquivo não regular."
-	case "complete source unavailable, non-text or over budget":
+	case githubpr.SourceGapCodeSourceUnavailable:
 		return "Arquivo completo indisponível, não textual ou acima do limite de bytes."
-	case "static JS/TS resolution only; package, alias or dynamic references are not resolved":
+	case githubpr.SourceGapCodeStaticResolution:
 		return "Resolução estática de JS/TS; pacotes, aliases e referências dinâmicas não são resolvidos."
-	case "dependency depth limit reached":
+	case githubpr.SourceGapCodeDependencyDepthLimit:
 		return "Limite de profundidade das dependências atingido."
-	case "unsupported or unsafe dependency path":
+	case githubpr.SourceGapCodeUnsafeDependency:
 		return "Caminho de dependência não suportado ou inseguro."
-	case "dependency escapes repository or has unsupported path":
+	case githubpr.SourceGapCodeDependencyEscapesRepo:
 		return "Dependência fora do repositório ou com caminho não suportado."
-	case "dependency queue limit reached":
+	case githubpr.SourceGapCodeDependencyQueueLimit:
 		return "Limite da fila de dependências atingido."
-	case "gap limit reached; additional source limitations not enumerated":
+	case githubpr.SourceGapCodeGapLimit:
 		return "Limite de lacunas atingido; há outras limitações de contexto não enumeradas."
+	case githubpr.SourceGapCodeEncodedInputBudget:
+		return "Arquivo completo não incluído: limite de entrada codificada atingido."
 	default:
-		return "Limitação na aquisição do contexto de código."
+		return "Limitação na aquisição do contexto de código (" + string(code) + "): " + reason
 	}
 }

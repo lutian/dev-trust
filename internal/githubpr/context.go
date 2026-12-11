@@ -30,10 +30,30 @@ type SourceFile struct {
 	Content string `json:"content"`
 	SHA     string `json:"sha"`
 }
+type SourceGapCode string
+
+const (
+	SourceGapCodeDeletedAtHead           SourceGapCode = "deleted_at_head"
+	SourceGapCodeSourceByteBudget        SourceGapCode = "source_byte_budget_exhausted"
+	SourceGapCodeGapLimit                SourceGapCode = "gap_limit_reached"
+	SourceGapCodePinnedCommitUnavailable SourceGapCode = "pinned_commit_unavailable"
+	SourceGapCodeSourceFileLimit         SourceGapCode = "source_file_limit_reached"
+	SourceGapCodeSourceMissing           SourceGapCode = "source_missing"
+	SourceGapCodeSourceUnavailable       SourceGapCode = "source_unavailable"
+	SourceGapCodeStaticResolution        SourceGapCode = "static_resolution_incomplete"
+	SourceGapCodeDependencyDepthLimit    SourceGapCode = "dependency_depth_limit_reached"
+	SourceGapCodeUnsafeDependency        SourceGapCode = "unsafe_dependency_path"
+	SourceGapCodeDependencyEscapesRepo   SourceGapCode = "dependency_escapes_repository"
+	SourceGapCodeDependencyQueueLimit    SourceGapCode = "dependency_queue_limit_reached"
+	SourceGapCodeEncodedInputBudget       SourceGapCode = "encoded_input_budget_reached"
+	SourceGapCodeUnknown                 SourceGapCode = "unknown"
+)
+
 type SourceGap struct {
-	Path     string `json:"path"`
-	Reason   string `json:"reason"`
-	Advisory bool   `json:"advisory,omitempty"`
+	Path     string         `json:"path"`
+	Code     SourceGapCode  `json:"code"`
+	Reason   string         `json:"reason"`
+	Advisory bool           `json:"advisory,omitempty"`
 }
 
 const (
@@ -203,22 +223,22 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 		return SourceContext{}, err
 	}
 	out := SourceContext{Repository: s.identity.Head.Repo.FullName, Revision: s.Head, Files: []SourceFile{}, Gaps: []SourceGap{}}
-	note := func(p, reason string, advisory bool) {
+	note := func(p string, code SourceGapCode, reason string, advisory bool) {
 		if len(out.Gaps) < sourceFileLimit {
-			out.Gaps = append(out.Gaps, SourceGap{Path: p, Reason: reason, Advisory: advisory})
+			out.Gaps = append(out.Gaps, SourceGap{Path: p, Code: code, Reason: reason, Advisory: advisory})
 			return
 		}
-		out.Gaps[sourceFileLimit-1] = SourceGap{Reason: "gap limit reached; additional source limitations not enumerated"}
+		out.Gaps[sourceFileLimit-1] = SourceGap{Code: SourceGapCodeGapLimit, Reason: "gap limit reached; additional source limitations not enumerated"}
 	}
-	gap := func(p, reason string) { note(p, reason, false) }
+	gap := func(p string, code SourceGapCode, reason string) { note(p, code, reason, false) }
 	for _, p := range deleted {
-		note(p, "deleted at reviewed head; no head source", true)
+		note(p, SourceGapCodeDeletedAtHead, "deleted at reviewed head; no head source", true)
 	}
 	if len(changed) == 0 {
 		return out, nil
 	}
 	if maxBytes <= 0 {
-		gap("", "source byte budget exhausted")
+		gap("", SourceGapCodeSourceByteBudget, "source byte budget exhausted")
 		return out, nil
 	}
 	if maxBytes > sourceByteLimit {
@@ -240,7 +260,7 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 		if acquisitionErr := acquisitionCtx.Err(); acquisitionErr != nil {
 			return SourceContext{}, acquisitionErr
 		}
-		gap("", "pinned commit unavailable")
+		gap("", SourceGapCodePinnedCommitUnavailable, "pinned commit unavailable")
 		return out, nil
 	}
 	if commit.SHA != s.Head || !shaPattern.MatchString(commit.Tree.SHA) {
@@ -268,7 +288,7 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 		}
 		seen[item.p] = true
 		if len(seen) > sourceFileLimit {
-			gap("", "source file limit reached; remaining paths not read")
+			gap("", SourceGapCodeSourceFileLimit, "source file limit reached; remaining paths not read")
 			break
 		}
 		candidates := []string{item.p}
@@ -298,7 +318,7 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 			}
 		}
 		if resolved == "" {
-			gap(item.p, "source missing, non-regular or unavailable")
+			gap(item.p, SourceGapCodeSourceMissing, "source missing, non-regular or unavailable")
 			continue
 		}
 		if resolved != item.p && seen[resolved] {
@@ -313,7 +333,7 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 			return SourceContext{}, acquisitionErr
 		}
 		if readErr != nil {
-			gap(resolved, "complete source unavailable, non-text or over budget")
+			gap(resolved, SourceGapCodeSourceUnavailable, "complete source unavailable, non-text or over budget")
 			continue
 		}
 		used += len(content)
@@ -323,24 +343,24 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 		}
 		refs, limited := staticReferences(content)
 		if limited {
-			note(resolved, "static JS/TS resolution only; package, alias or dynamic references are not resolved", true)
+			note(resolved, SourceGapCodeStaticResolution, "static JS/TS resolution only; package, alias or dynamic references are not resolved", true)
 		}
 		for _, ref := range refs {
 			if item.depth >= sourceDepthLimit {
-				gap(resolved, "dependency depth limit reached")
+				gap(resolved, SourceGapCodeDependencyDepthLimit, "dependency depth limit reached")
 				break
 			}
 			if !safeReference(ref) {
-				gap(resolved, "unsupported or unsafe dependency path")
+				gap(resolved, SourceGapCodeUnsafeDependency, "unsupported or unsafe dependency path")
 				continue
 			}
 			p := path.Join(path.Dir(resolved), ref)
 			if !safeSourcePath(p) {
-				gap(resolved, "dependency escapes repository or has unsupported path")
+				gap(resolved, SourceGapCodeDependencyEscapesRepo, "dependency escapes repository or has unsupported path")
 				continue
 			}
 			if len(queue) >= sourceFileLimit {
-				gap("", "dependency queue limit reached")
+				gap("", SourceGapCodeDependencyQueueLimit, "dependency queue limit reached")
 				break
 			}
 			queue = append(queue, pending{p: p, depth: item.depth + 1, dependency: true})

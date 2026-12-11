@@ -515,13 +515,90 @@ func remoteVerdictHeading(verdict string) string {
 	return map[string]string{"approved": "## Veredito: Aprovado\n", "blocked": "## Veredito: Bloqueado\n", "needs_review": "## Veredito: Precisa de revisão\n"}[verdict]
 }
 
+func TestCouncilSourceGapEvidencePreservesKnownAndUnknownReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, display string
+		inputCode, code      githubpr.SourceGapCode
+	}{
+		{name: "known reason", inputCode: githubpr.SourceGapCodeSourceMissing, code: githubpr.SourceGapCodeSourceMissing, reason: "source missing, non-regular or unavailable", display: "Código ausente, indisponível ou arquivo não regular."},
+		{name: "unknown reason", inputCode: githubpr.SourceGapCodeUnknown, code: githubpr.SourceGapCodeUnknown, reason: "new resolver limitation: alias target unavailable", display: "Limitação na aquisição do contexto de código (unknown): new resolver limitation: alias target unavailable"},
+		{name: "empty code preserves details as unknown", code: githubpr.SourceGapCodeUnknown, reason: "future source acquisition detail", display: "Limitação na aquisição do contexto de código (unknown): future source acquisition detail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := council.Candidate{Diff: "patch", Spec: "criteria"}
+			source := githubpr.SourceContext{Repository: "fork/widget", Revision: remoteHead,
+				Files: []githubpr.SourceFile{}, Gaps: []githubpr.SourceGap{{Path: "src/dep.js", Code: tc.inputCode, Reason: tc.reason}}}
+			if err := councilSourceCandidate(&candidate, source); err != nil {
+				t.Fatal(err)
+			}
+			var encoded githubpr.SourceContext
+			if err := json.Unmarshal([]byte(candidate.Source), &encoded); err != nil {
+				t.Fatal(err)
+			}
+			if len(encoded.Gaps) != 1 || encoded.Gaps[0].Code != tc.code || encoded.Gaps[0].Reason != tc.reason || source.Gaps[0].Code != tc.inputCode ||
+				!strings.Contains(candidate.SourceGaps, string(tc.code)) || !strings.Contains(candidate.SourceGaps, "src/dep.js") ||
+				strings.Contains(candidate.SourceGaps, tc.reason) || candidate.SourceGapReport != "Contexto de código incompleto:\nsrc/dep.js: "+tc.display {
+				t.Fatalf("gap identity/details lost or mixed: source=%s evidence=%q report=%q", candidate.Source, candidate.SourceGaps, candidate.SourceGapReport)
+			}
+			request, err := json.Marshal(candidate)
+			if err != nil || strings.Contains(string(request), candidate.SourceGapReport) || strings.Contains(string(request), tc.display) {
+				t.Fatalf("localized report leaked into model input: %s %v", request, err)
+			}
+		})
+	}
+}
+
+func TestCouncilSourceGapTranslationDoesNotChangeBudget(t *testing.T) {
+	const reason = "source missing, non-regular or unavailable"
+	const gapPath = "src/dep.js"
+	gap := githubpr.SourceGap{Path: gapPath, Code: githubpr.SourceGapCodeSourceMissing, Reason: reason}
+	source := githubpr.SourceContext{Repository: "fork/widget", Revision: remoteHead,
+		Files: []githubpr.SourceFile{{Path: "large.txt", SHA: remoteBlobSHA()}}, Gaps: []githubpr.SourceGap{gap}}
+	candidate := council.Candidate{Diff: "patch", Spec: "criteria"}
+	if err := councilSourceCandidate(&candidate, source); err != nil {
+		t.Fatal(err)
+	}
+	encodedSource, _ := json.Marshal(candidate.Source)
+	baseSize := len(candidate.Diff) + len(candidate.Spec) + len(candidate.Evidence) + len(candidate.SourceGaps) + len(encodedSource) - 2
+
+	localized := councilSourceReason(gap.Code, reason)
+	oldSource := source
+	oldSource.Gaps = []githubpr.SourceGap{{Path: gapPath, Code: gap.Code, Reason: localized}}
+	oldSourceJSON, _ := json.Marshal(oldSource)
+	oldSourceString, _ := json.Marshal(string(oldSourceJSON))
+	oldGaps := "Contexto de código incompleto:\n" + gapPath + ": " + localized
+	oldSize := len(candidate.Diff) + len(candidate.Spec) + len(candidate.Evidence) + len(oldGaps) + len(oldSourceString) - 2
+	if oldSize <= baseSize {
+		t.Fatalf("localized form should cost more: raw=%d translated=%d", baseSize, oldSize)
+	}
+
+	contentSize := council.MaxInput - baseSize - 1
+	source.Files[0].Content = strings.Repeat("x", contentSize)
+	candidate = council.Candidate{Diff: "patch", Spec: "criteria"}
+	if err := councilSourceCandidate(&candidate, source); err != nil {
+		t.Fatal(err)
+	}
+	var included githubpr.SourceContext
+	if err := json.Unmarshal([]byte(candidate.Source), &included); err != nil {
+		t.Fatal(err)
+	}
+	encodedSource, _ = json.Marshal(candidate.Source)
+	actualSize := len(candidate.Diff) + len(candidate.Spec) + len(candidate.Evidence) + len(candidate.SourceGaps) + len(encodedSource) - 2
+	if len(included.Files) != 1 {
+		t.Fatalf("localized detail changed source selection: got %d files; input=%d budget=%d", len(included.Files), actualSize, council.MaxInput)
+	}
+	if len(included.Files[0].Content) != contentSize || actualSize > council.MaxInput || oldSize+contentSize <= council.MaxInput {
+		t.Fatalf("translation changed file selection: content=%d actual=%d translated=%d budget=%d", len(included.Files[0].Content), actualSize, oldSize+contentSize, council.MaxInput)
+	}
+}
+
 func TestCouncilSourceEncodedBudgetAndAdvisories(t *testing.T) {
 	for _, advisory := range []bool{false, true} {
 		t.Run(fmt.Sprint(advisory), func(t *testing.T) {
 			c := council.Candidate{Diff: "patch", Spec: "criteria"}
 			source := githubpr.SourceContext{Repository: "fork/widget", Revision: remoteHead,
 				Files: []githubpr.SourceFile{{Path: "a.txt", Content: strings.Repeat("\"", council.MaxInput/2), SHA: remoteBlobSHA()}},
-				Gaps:  []githubpr.SourceGap{{Path: "deleted.txt", Reason: "deleted at reviewed head; no head source", Advisory: advisory}}}
+				Gaps:  []githubpr.SourceGap{{Path: "deleted.txt", Code: githubpr.SourceGapCodeDeletedAtHead, Reason: "deleted at reviewed head; no head source", Advisory: advisory}}}
 			if advisory {
 				source.Files[0].Content = remoteSource
 			}
@@ -540,7 +617,9 @@ func TestCouncilSourceEncodedBudgetAndAdvisories(t *testing.T) {
 				if c.SourceGaps != "" || len(got.Files) != 1 || got.Files[0].Content != remoteSource || len(got.Gaps) != 1 || !got.Gaps[0].Advisory {
 					t.Fatalf("lost advisory/full file: %+v %+v", c, got)
 				}
-			} else if c.SourceGaps == "" || len(got.Files) != 0 || len(got.Gaps) != 2 || !strings.Contains(c.SourceGaps, "limite de entrada codificada") {
+			} else if c.SourceGaps == "" || !strings.Contains(c.SourceGaps, string(githubpr.SourceGapCodeEncodedInputBudget)) ||
+				c.SourceGapReport == "" || !strings.Contains(c.SourceGapReport, "limite de entrada codificada") ||
+				len(got.Files) != 0 || len(got.Gaps) != 2 {
 				t.Fatalf("missing explicit budget gap: %+v %+v", c, got)
 			}
 		})

@@ -244,14 +244,14 @@ func TestS4ReadContextDeletedMissingModifiedAndIntegrity(t *testing.T) {
 	t.Run("deleted", func(t *testing.T) {
 		c, s, r := sourceFixture(t, "diff --git a/old b/old\ndeleted file mode 100644\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n", nil, nil)
 		got, err := c.ReadContext(context.Background(), s, 100)
-		if err != nil || len(got.Gaps) != 1 || !got.Gaps[0].Advisory || len(got.Files) != 0 || len(*r) != 0 {
+		if err != nil || len(got.Gaps) != 1 || got.Gaps[0].Code != SourceGapCodeDeletedAtHead || !got.Gaps[0].Advisory || len(got.Files) != 0 || len(*r) != 0 {
 			t.Fatalf("%+v %v %v", got, err, *r)
 		}
 	})
 	t.Run("missing", func(t *testing.T) {
 		c, s, _ := sourceFixture(t, patch, nil, nil)
 		got, err := c.ReadContext(context.Background(), s, 100)
-		if err != nil || len(got.Gaps) == 0 {
+		if err != nil || len(got.Gaps) == 0 || got.Gaps[0].Code != SourceGapCodeSourceMissing {
 			t.Fatalf("%+v %v", got, err)
 		}
 	})

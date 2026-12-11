@@ -31,8 +31,11 @@ type Candidate struct {
 	Evidence string `json:"evidence,omitempty"`
 	// Source contains complete encoded, pinned source as untrusted supporting evidence.
 	// Strings keep local snapshots comparable; empty values preserve local review.
-	Source     string `json:"source,omitempty"`
+	Source string `json:"source,omitempty"`
+	// SourceGaps carries stable source-gap codes and paths as model evidence.
 	SourceGaps string `json:"source_gaps,omitempty"`
+	// SourceGapReport carries localized details for output only, never model input.
+	SourceGapReport string `json:"-"`
 }
 
 type Finding struct {
@@ -109,7 +112,11 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 		nextSteps = append(nextSteps, "Forneça os requisitos de negócio e critérios de aceite e execute o conselho novamente.")
 	}
 	if c.SourceGaps != "" {
-		gaps = append(gaps, c.SourceGaps)
+		displayGaps := c.SourceGapReport
+		if displayGaps == "" {
+			displayGaps = c.SourceGaps
+		}
+		gaps = append(gaps, displayGaps)
 		nextSteps = append(nextSteps, "Disponibilize o contexto de código ausente ou reduza o candidato para respeitar o limite de entrada e execute o conselho novamente.")
 	}
 	for _, role := range reviewerRoles {
