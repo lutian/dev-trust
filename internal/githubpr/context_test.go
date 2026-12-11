@@ -141,6 +141,22 @@ func TestS4ReadContextPinnedCompleteDependencies(t *testing.T) {
 		t.Fatalf("unstable: %+v %v", again, err)
 	}
 }
+func TestS4ReadContextIgnoresUnrelatedUnsupportedTreeEntry(t *testing.T) {
+	content := "const value = 1;\n"
+	c, s, _ := sourceFixture(t, sourcePatch("main.js"), map[string]string{
+		"main.js":  content,
+		"bad:name": "unrelated file",
+	}, nil)
+
+	got, err := c.ReadContext(context.Background(), s, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Files) != 1 || got.Files[0].Path != "main.js" || got.Files[0].Content != content {
+		t.Fatalf("unexpected context: %+v", got)
+	}
+}
+
 func TestS4ReadContextGapsAndPaths(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, content, mode string

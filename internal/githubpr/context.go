@@ -114,12 +114,17 @@ func (r *sourceReader) tree(sha string) (map[string]treeEntry, error) {
 		return nil, errSourceUnavailable
 	}
 	entries := map[string]treeEntry{}
+	seen := map[string]struct{}{}
 	for _, e := range result.Tree {
-		if !safeSourcePath(e.Path) || strings.Contains(e.Path, "/") || !shaPattern.MatchString(e.SHA) || e.Size < 0 {
+		if strings.Contains(e.Path, "/") || !shaPattern.MatchString(e.SHA) || e.Size < 0 {
 			return nil, errSourceIntegrity
 		}
-		if _, exists := entries[e.Path]; exists {
+		if _, exists := seen[e.Path]; exists {
 			return nil, errSourceIntegrity
+		}
+		seen[e.Path] = struct{}{}
+		if !safeSourcePath(e.Path) {
+			continue
 		}
 		entries[e.Path] = e
 	}
