@@ -16,6 +16,9 @@ import (
 	"unicode"
 )
 
+// VerdictPartial denotes technical findings without business validation, not approval.
+const VerdictPartial = "partial"
+
 const (
 	maxResponse = 64 << 10
 	MaxInput    = 512 << 10
@@ -114,6 +117,25 @@ func Run(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 	if strings.TrimSpace(c.Spec) == "" || strings.TrimSpace(c.Diff) == "" {
 		return Report{}, errors.New("council needs a non-empty specification and diff")
 	}
+	return run(ctx, c, runners, false)
+}
+
+// RunPartial reviews only security, performance and architecture, then judges
+// those three reviews. Spec must be blank: supplied business criteria must use
+// Run instead. Findings are not proof of correctness or full approval; business
+// coverage is omitted. The judge wire format remains unchanged, but any otherwise
+// approved verdict becomes VerdictPartial. Genuine technical blockers stay blocked.
+func RunPartial(ctx context.Context, c Candidate, runners Runners) (Report, error) {
+	if strings.TrimSpace(c.Spec) != "" {
+		return Report{}, errors.New("partial council requires a blank specification")
+	}
+	if strings.TrimSpace(c.Diff) == "" {
+		return Report{}, errors.New("council needs a non-empty diff")
+	}
+	return run(ctx, c, runners, true)
+}
+
+func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Report, error) {
 	if len(c.Diff)+len(c.Spec)+len(c.Evidence) > MaxInput {
 		return Report{}, errors.New("candidate exceeds 512 KiB; narrow the review scope")
 	}
@@ -122,9 +144,15 @@ func Run(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 	}
 	var reviews []Review
 	var mandatory []string
-	for _, role := range roles[:4] {
+	reviewerRoles := roles[:4]
+	instructions := prompt
+	if partial {
+		reviewerRoles = roles[:3]
+		instructions = partialPrompt
+	}
+	for _, role := range reviewerRoles {
 		var review reviewResponse
-		if err := invoke(ctx, runners.commands[role], request{"dev-trust.council/v1", role, prompt(role, c.Mode), c, nil}, &review); err != nil {
+		if err := invoke(ctx, runners.commands[role], request{"dev-trust.council/v1", role, instructions(role, c.Mode), c, nil}, &review); err != nil {
 			return Report{}, err
 		}
 		if review.Status == "incomplete" {
@@ -144,7 +172,7 @@ func Run(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 		reviews = append(reviews, Review{role, review.Status, review.Findings, review.Limitations})
 	}
 	var report judgeResponse
-	if err := invoke(ctx, runners.commands["judge"], request{"dev-trust.council/v1", "judge", prompt("judge", c.Mode), c, reviews}, &report); err != nil {
+	if err := invoke(ctx, runners.commands["judge"], request{"dev-trust.council/v1", "judge", instructions("judge", c.Mode), c, reviews}, &report); err != nil {
 		return Report{}, err
 	}
 	switch report.Verdict {
@@ -163,6 +191,9 @@ func Run(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 		}
 		report.Verdict = "blocked"
 		report.Blockers = append(report.Blockers, mandatory...)
+	}
+	if partial && report.Verdict != "blocked" {
+		report.Verdict = VerdictPartial
 	}
 	return Report{report.Verdict, report.Summary, report.Blockers, report.Recommendations, report.SuggestedChanges, reviews}, nil
 }
