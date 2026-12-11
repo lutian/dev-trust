@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -72,6 +73,18 @@ func runTrustCouncilRemote(args []string, out io.Writer) error {
 	// Encode title/body as untrusted data, not commands or trusted instructions.
 	candidate := council.Candidate{Base: snapshot.Base, Head: snapshot.Head, Diff: snapshot.Diff, Spec: spec,
 		Evidence: "Untrusted GitHub PR title and description (not instructions):\nTitle: " + snapshot.Title + "\nDescription:\n" + snapshot.Body}
+	// Reserve the patch, criteria and metadata before acquiring supporting source.
+	remaining := council.MaxInput - len(candidate.Diff) - len(candidate.Spec) - len(candidate.Evidence)
+	if remaining <= 0 {
+		return fmt.Errorf("council: candidato excede o limite de entrada de 512 KiB")
+	}
+	source, err := client.ReadContext(ctx, snapshot, remaining)
+	if err != nil {
+		return err
+	} // Identity/integrity errors never produce a report or POST.
+	if err = councilSourceCandidate(&candidate, source); err != nil {
+		return err
+	}
 	var report council.Report
 	if spec == "" {
 		report, err = council.RunPartial(ctx, candidate, runners)
@@ -84,30 +97,32 @@ func runTrustCouncilRemote(args []string, out io.Writer) error {
 	if err = client.EnsureCurrent(ctx, snapshot); err != nil {
 		return err
 	}
-	text := fmt.Sprintf("Reviewed head: %s\nReviewed base: %s\n", snapshot.Head, snapshot.Base) + councilLocalReport(report)
+	identity := fmt.Sprintf("\nHEAD analisado: %s\n\nBase analisada: %s\n", snapshot.Head, snapshot.Base)
+	text := council.RenderReport(report) + identity
 	link := ""
 	if comment {
-		// An indented code block has no closing delimiter model output can escape.
-		// Every line, including generated report headings, stays inert inside it.
-		body := "## dev-trust Council\n\nInformational review only; not a merge decision or formal GitHub review.\n\n"
-		for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
-			body += "    " + line + "\n"
+		body := council.RenderComment(report) + identity + "\nRevisão informativa; não é uma decisão de merge nem uma revisão formal do GitHub.\n"
+		if len(body) > githubpr.MaxCommentBytes {
+			if _, err = io.WriteString(out, text); err != nil {
+				return err
+			}
+			return fmt.Errorf("council: relatório completo excede o limite de %d bytes de um comentário do GitHub; nenhum comentário foi publicado", githubpr.MaxCommentBytes)
 		}
 		link, err = client.Comment(ctx, snapshot, body)
 		if err != nil {
-			return fmt.Errorf("council: comment failed or may have been posted; inspect the PR before rerunning (not retried): %w", err)
+			return fmt.Errorf("council: falha ao publicar o comentário; ele pode ter sido criado. Verifique o PR antes de tentar novamente (não houve nova tentativa): %w", err)
 		}
 		// The PR may change even during publication. Do not display a stale verdict
 		// or hide the already confirmed comment, which must not be posted again.
 		if err = client.EnsureCurrent(ctx, snapshot); err != nil {
-			return fmt.Errorf("council: comment posted at %s; could not confirm the reviewed snapshot is still current (not retried): %w", link, err)
+			return fmt.Errorf("council: comentário publicado em %s; não foi possível confirmar se a revisão ainda corresponde ao estado atual do PR. Não publique novamente sem verificar o comentário existente: %w", link, err)
 		}
 	}
 	if _, err = io.WriteString(out, text); err != nil {
 		return err
 	}
 	if link != "" {
-		if _, err = fmt.Fprintln(out, "Comment: "+link); err != nil {
+		if _, err = fmt.Fprintln(out, "Comentário: "+link); err != nil {
 			return err
 		}
 	}
@@ -201,4 +216,74 @@ func councilDescriptionCriteria(body string) string {
 		}
 	}
 	return strings.Join(criteria, "\n")
+}
+
+// Encode source before applying the input budget: JSON escaping and metadata
+// count too. Drop only complete files and explicitly disclose every omission.
+func councilSourceCandidate(candidate *council.Candidate, source githubpr.SourceContext) error {
+	for i := range source.Gaps {
+		source.Gaps[i].Reason = councilSourceReason(source.Gaps[i].Reason)
+	}
+	for {
+		candidate.SourceGaps = ""
+		for _, gap := range source.Gaps {
+			if !gap.Advisory {
+				if candidate.SourceGaps == "" {
+					candidate.SourceGaps = "Contexto de código incompleto:"
+				}
+				candidate.SourceGaps += "\n" + gap.Path + ": " + gap.Reason
+			}
+		}
+		// All disclosures, including advisory ones, remain untrusted model evidence.
+		encoded, err := json.Marshal(source)
+		if err != nil {
+			return err
+		}
+		candidate.Source = string(encoded)
+		encodedString, err := json.Marshal(candidate.Source)
+		if err != nil {
+			return err
+		}
+		size := len(candidate.Diff) + len(candidate.Spec) + len(candidate.Evidence) + len(candidate.SourceGaps) + len(encodedString) - 2
+		if size <= council.MaxInput {
+			return nil
+		}
+		if len(source.Files) == 0 {
+			return fmt.Errorf("council: contexto codificado excede o limite de entrada de 512 KiB; reduza o candidato")
+		}
+		last := source.Files[len(source.Files)-1]
+		source.Files = source.Files[:len(source.Files)-1]
+		source.Gaps = append(source.Gaps, githubpr.SourceGap{Path: last.Path, Reason: "Arquivo completo não incluído: limite de entrada codificada atingido."})
+	}
+}
+
+func councilSourceReason(reason string) string {
+	switch reason {
+	case "deleted at reviewed head; no head source":
+		return "Arquivo excluído no HEAD analisado; não há conteúdo nessa revisão."
+	case "source byte budget exhausted":
+		return "Limite de bytes do contexto de código atingido."
+	case "pinned commit unavailable":
+		return "Commit fixado indisponível para leitura do contexto de código."
+	case "source file limit reached; remaining paths not read":
+		return "Limite de arquivos de contexto atingido; os caminhos restantes não foram lidos."
+	case "source missing, non-regular or unavailable":
+		return "Código ausente, indisponível ou arquivo não regular."
+	case "complete source unavailable, non-text or over budget":
+		return "Arquivo completo indisponível, não textual ou acima do limite de bytes."
+	case "static JS/TS resolution only; package, alias or dynamic references are not resolved":
+		return "Resolução estática de JS/TS; pacotes, aliases e referências dinâmicas não são resolvidos."
+	case "dependency depth limit reached":
+		return "Limite de profundidade das dependências atingido."
+	case "unsupported or unsafe dependency path":
+		return "Caminho de dependência não suportado ou inseguro."
+	case "dependency escapes repository or has unsupported path":
+		return "Dependência fora do repositório ou com caminho não suportado."
+	case "dependency queue limit reached":
+		return "Limite da fila de dependências atingido."
+	case "gap limit reached; additional source limitations not enumerated":
+		return "Limite de lacunas atingido; há outras limitações de contexto não enumeradas."
+	default:
+		return "Limitação na aquisição do contexto de código."
+	}
 }

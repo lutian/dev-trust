@@ -48,7 +48,7 @@ func TestCouncilProcess(t *testing.T) {
 		if len(input.Reviews) != 0 {
 			os.Exit(2)
 		}
-		if role == "architecture" && !strings.Contains(input.Instructions, "agent-first") {
+		if role == "architecture" && !strings.Contains(input.Instructions, "perfil de arquitetura orientado a agentes") {
 			os.Exit(2)
 		}
 		switch {
@@ -111,17 +111,25 @@ func TestRun(t *testing.T) {
 			}
 			wantSummary := "Candidate passed"
 			if tc.scenario == "requirement" || tc.scenario == "marked-requirement" {
-				wantSummary = "Blocked: the business review found a requirement failure."
+				wantSummary = "Candidate passed\nBloqueado: a revisão de negócio identificou uma falha de requisito."
 			}
 			if tc.scenario == "incomplete" {
-				wantSummary = "business review incomplete: Missing context\nNeeds review: material evidence is insufficient.\nTechnical assessment (not approval): Candidate passed"
+				wantSummary = "Candidate passed\nPrecisa de revisão: as evidências materiais são insuficientes; a avaliação acima não é aprovação.\nRevisão de Regras de negócio incompleta: Missing context"
 			}
 			if got.Summary != wantSummary {
 				t.Fatalf("strict summary changed: got %q, want %q", got.Summary, wantSummary)
 			}
-			if (tc.scenario == "requirement" || tc.scenario == "marked-requirement") && !strings.Contains(strings.Join(got.Blockers, "\n"), "Requirement failure at flow.go:12:") {
+			if (tc.scenario == "requirement" || tc.scenario == "marked-requirement") && !strings.Contains(strings.Join(got.Blockers, "\n"), "Falha de requisito em flow.go:12:") {
 				t.Fatalf("missing mandatory blocker: %+v", got)
 			}
 		})
+	}
+}
+
+func TestSourceCountsTowardInputBudget(t *testing.T) {
+	r := fixtureRunners(t, trust.ProviderClaudeCode, "TestCouncilProcess", "ok")
+	got, err := council.Run(context.Background(), council.Candidate{Diff: "candidate patch", Spec: "acceptance criteria", Source: strings.Repeat("\"", council.MaxInput/2)}, r)
+	if err == nil || err.Error() != "candidate exceeds 512 KiB; narrow the review scope" || !reflect.DeepEqual(got, council.Report{}) {
+		t.Fatalf("got=%+v err=%v", got, err)
 	}
 }

@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/lutian/dev-trust/internal/council"
+	"github.com/lutian/dev-trust/internal/githubpr"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +18,13 @@ const remoteURL = "https://github.com/acme/widget/pull/7"
 const remoteBase = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const remoteHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 const remotePatch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+const remoteSource = "complete pinned source\n"
+const remoteTree = "cccccccccccccccccccccccccccccccccccccccc"
+
+func remoteBlobSHA() string {
+	return fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(remoteSource), remoteSource))))
+}
+
 const remoteInjection = "@everyone [click](https://evil.test) <img src=x>\n```\n    ```\n\x1b[31m\u202e"
 
 // The public CLI uses the real gh adapter and real subprocess model runners.
@@ -41,6 +52,28 @@ func TestCouncilRemoteProcess(t *testing.T) {
 				os.WriteFile(os.Getenv("REMOTE_DRIFT"), []byte("changed"), 0600)
 			}
 			fmt.Print(`{"html_url":"https://github.com/acme/widget/pull/7#issuecomment-42"}`)
+		} else if strings.Contains(joined, "/git/commits/") {
+			if !strings.Contains(joined, "repos/fork/widget/git/commits/"+remoteHead) {
+				os.Exit(11)
+			}
+			if os.Getenv("REMOTE_SOURCE_MISSING") == "yes" {
+				os.Exit(1)
+			}
+			sha := remoteHead
+			if os.Getenv("REMOTE_SOURCE_INVALID") == "yes" {
+				sha = remoteBase
+			}
+			json.NewEncoder(os.Stdout).Encode(map[string]any{"sha": sha, "tree": map[string]string{"sha": remoteTree}})
+		} else if strings.Contains(joined, "/git/trees/") {
+			if !strings.Contains(joined, "repos/fork/widget/git/trees/"+remoteTree) {
+				os.Exit(11)
+			}
+			json.NewEncoder(os.Stdout).Encode(map[string]any{"sha": remoteTree, "tree": []map[string]any{{"path": "a.txt", "type": "blob", "mode": "100644", "sha": remoteBlobSHA(), "size": len(remoteSource)}}})
+		} else if strings.Contains(joined, "/git/blobs/") {
+			if !strings.Contains(joined, "repos/fork/widget/git/blobs/"+remoteBlobSHA()) {
+				os.Exit(11)
+			}
+			json.NewEncoder(os.Stdout).Encode(map[string]any{"sha": remoteBlobSHA(), "size": len(remoteSource), "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(remoteSource))})
 		} else if strings.Contains(joined, "application/vnd.github.diff") {
 			fmt.Print(remotePatch)
 		} else {
@@ -50,7 +83,7 @@ func TestCouncilRemoteProcess(t *testing.T) {
 			}
 			if os.Getenv("REMOTE_CHANGE_AT_POST") == "yes" {
 				calls, _ := os.ReadFile(os.Getenv("REMOTE_CALLS"))
-				if strings.Count(string(calls), "application/vnd.github+json") >= 4 {
+				if strings.Count(string(calls), "repos/acme/widget/pulls/7") >= 5 {
 					title = "changed immediately before POST"
 				}
 			}
@@ -66,11 +99,22 @@ func TestCouncilRemoteProcess(t *testing.T) {
 	var req struct {
 		Role      string
 		Reviews   []struct{ Role, Status, Limitations string }
-		Candidate struct{ Base, Head, Diff, Spec, Evidence string }
+		Candidate struct{ Base, Head, Diff, Spec, Evidence, Source string }
 	}
 	b := councilMockInput(provider, args[7:])
 	if json.Unmarshal(b, &req) != nil || req.Candidate.Base != remoteBase || req.Candidate.Head != remoteHead || req.Candidate.Diff != remotePatch || !strings.Contains(req.Candidate.Evidence, "Untrusted PR title") {
 		os.Exit(8)
+	}
+	var source struct {
+		Repository, Revision string
+		Files                []struct{ Path, Content, SHA string }
+		Gaps                 []struct{ Path, Reason string }
+	}
+	if json.Unmarshal([]byte(req.Candidate.Source), &source) != nil || source.Repository != "fork/widget" || source.Revision != remoteHead {
+		os.Exit(12)
+	}
+	if os.Getenv("REMOTE_SOURCE_MISSING") != "yes" && (len(source.Files) != 1 || source.Files[0].Path != "a.txt" || source.Files[0].Content != remoteSource || source.Files[0].SHA != remoteBlobSHA()) {
+		os.Exit(13)
 	}
 	councilMockModel(provider, req.Role, args[7:])
 	if req.Candidate.Spec != os.Getenv("REMOTE_SPEC") {
@@ -101,7 +145,7 @@ func TestCouncilRemoteProcess(t *testing.T) {
 	} else if os.Getenv("REMOTE_COVERAGE") == "yes" {
 		class := map[string]string{"security": "high", "performance": "medium", "architecture": "optional_improvement", "business": "ambiguity"}[req.Role]
 		long := strings.Repeat("\U0001f600", 1000)
-		councilProviderObject(provider, map[string]any{"status": "incomplete", "limitations": req.Role + " coverage missing " + long, "findings": []map[string]string{{"class": class, "location": "a.txt:1" + long, "detail": "Observed issue " + long, "remediation": "Validate contract " + long}}})
+		councilProviderObject(provider, map[string]any{"status": "incomplete", "limitations": req.Role + " coverage missing " + long, "findings": []map[string]string{{"class": class, "location": "a.\u200btxt:1" + long, "detail": "Observed issue " + long, "remediation": "Validate contract " + long}}})
 	} else if req.Role == "security" && os.Getenv("REMOTE_INCOMPLETE") == "yes" {
 		councilProviderReply(provider, `{"status":"incomplete","findings":[],"limitations":"The patch does not include the authorization contract; verify it before merging."}`)
 	} else if req.Role == "business" && os.Getenv("REMOTE_REQUIREMENT") == "yes" {
@@ -131,10 +175,28 @@ func remoteFixture(t *testing.T) (string, string, string, string) {
 	return config, filepath.Join(dir, "calls"), filepath.Join(dir, "post"), filepath.Join(dir, "models")
 }
 
+func TestCouncilRemoteDoesNotPublishClippedReport(t *testing.T) {
+	_, calls, post, _ := remoteFixture(t)
+	councilTestEnv(t, "REMOTE_COVERAGE", "yes")
+	out, err := runTrustCapture("council", "pr", remoteURL, "--comment")
+	if ExitCode(err) != 1 || err == nil || !strings.Contains(err.Error(), "limite") {
+		t.Fatalf("exit=%d error=%v", ExitCode(err), err)
+	}
+	if !strings.Contains(out, "business coverage missing "+strings.Repeat("\U0001f600", 1000)) || strings.Contains(out, "[truncated]") || strings.Contains(out, "omitted]") {
+		t.Fatalf("terminal report lost evidence (%d bytes)", len(out))
+	}
+	if b, err := os.ReadFile(calls); err != nil || strings.Contains(string(b), `"POST"`) {
+		t.Fatalf("unexpected GitHub calls=%q: %v", b, err)
+	}
+	if _, err := os.Stat(post); !os.IsNotExist(err) {
+		t.Fatalf("unexpected publication artifact: %v", err)
+	}
+}
+
 func TestCouncilRemoteRunsWithoutAdapter(t *testing.T) {
 	_, _, _, _ = remoteFixture(t)
 	out, err := runTrustCapture("council", "pr", remoteURL)
-	if ExitCode(err) != 1 || err == nil || err.Error() != "council: needs_review" || !strings.Contains(out, "council: needs_review\n") {
+	if ExitCode(err) != 1 || err == nil || err.Error() != "council: needs_review" || !strings.Contains(out, "## Veredito: Precisa de revisão\n") {
 		t.Fatalf("remote council without adapter: exit=%d out=%q err=%v", ExitCode(err), out, err)
 	}
 }
@@ -144,13 +206,13 @@ func TestCouncilRemotePublishesReasonedNonApproval(t *testing.T) {
 	councilTestEnv(t, "REMOTE_INCOMPLETE", "yes")
 	out, err := runTrustCapture("council", "pr", remoteURL, "--comment")
 	const limitation = "The patch does not include the authorization contract; verify it before merging."
-	if ExitCode(err) != 1 || err == nil || err.Error() != "council: needs_review" || !strings.Contains(out, "council: needs_review\n") || !strings.Contains(out, limitation) || !strings.Contains(out, remoteURL+"#issuecomment-42") {
+	if ExitCode(err) != 1 || err == nil || err.Error() != "council: needs_review" || !strings.Contains(out, "## Veredito: Precisa de revisão\n") || !strings.Contains(out, limitation) || !strings.Contains(out, remoteURL+"#issuecomment-42") {
 		t.Fatalf("exit=%d stdout=%q error=%v", ExitCode(err), out, err)
 	}
 	if b, err := os.ReadFile(models); err != nil || string(b) != "security\nperformance\narchitecture\nbusiness\njudge\n" {
 		t.Fatalf("model roles=%q: %v", b, err)
 	}
-	if b, err := os.ReadFile(post); err != nil || !strings.Contains(string(b), "council: needs_review") || !strings.Contains(string(b), limitation) {
+	if b, err := os.ReadFile(post); err != nil || !strings.Contains(string(b), "Veredito: Precisa de revisão") || !strings.Contains(string(b), limitation) {
 		t.Fatalf("comment=%q: %v", b, err)
 	}
 	if b, err := os.ReadFile(calls); err != nil || strings.Count(string(b), `"POST"`) != 1 || !strings.Contains(string(b), "repos/acme/widget/issues/7/comments") {
@@ -169,28 +231,24 @@ func TestCouncilRemoteIncompleteCoverage(t *testing.T) {
 				args = append(args, "--comment")
 			}
 			out, err := runTrustCapture(args...)
-			if ExitCode(err) != 1 || err == nil || err.Error() != "council: needs_review" {
+			if ExitCode(err) != 1 || err == nil || (!comment && err.Error() != "council: needs_review") || (comment && !strings.Contains(err.Error(), "limite")) {
 				t.Fatalf("out=%q err=%v", out, err)
 			}
-			for _, text := range []string{"security coverage missing", "performance coverage missing", "architecture coverage missing", "business coverage missing", "Observed issue", "Validate contract", "a.txt:1", "[truncated]"} {
+			for _, text := range []string{"security coverage missing", "performance coverage missing", "architecture coverage missing", "business coverage missing", "Observed issue", "Validate contract", "a.\u200btxt:1"} {
 				if !strings.Contains(out, text) {
 					t.Fatalf("missing %q in report: %q", text, out)
 				}
 			}
-			if strings.ContainsAny(out, "\x1b\r\u202e") || len(out) >= 64<<10 {
+			if strings.ContainsAny(out, "\x1b\r\u202e") || strings.Contains(out, "[truncated]") || len(out) < 64<<10 {
 				t.Fatalf("unsafe/unbounded report: %d bytes", len(out))
 			}
 			c, _ := os.ReadFile(calls)
 			posts := strings.Count(string(c), `--method","POST`)
-			if (!comment && posts != 0) || (comment && posts != 1) {
+			if posts != 0 {
 				t.Fatalf("posts=%d calls=%s", posts, c)
 			}
-			if comment {
-				var payload struct{ Body string }
-				b, err := os.ReadFile(post)
-				if err != nil || json.Unmarshal(b, &payload) != nil || len(payload.Body) >= 64<<10 || strings.ContainsAny(payload.Body, "\x1b\r\u202e") {
-					t.Fatalf("unsafe/unbounded comment (%d bytes): %v", len(payload.Body), err)
-				}
+			if _, e := os.Stat(post); !os.IsNotExist(e) {
+				t.Fatalf("unexpected post artifact: %v", e)
 			}
 		})
 	}
@@ -236,15 +294,15 @@ func TestCouncilRemoteReview(t *testing.T) {
 			if tc.verdict == "blocked" || tc.verdict == "needs_review" {
 				wantExit = 1
 			}
-			if ExitCode(err) != wantExit || !strings.Contains(out, "council: "+tc.verdict+"\n") || !strings.Contains(out, remoteHead) || !strings.Contains(out, remoteBase) {
+			if ExitCode(err) != wantExit || !strings.Contains(out, remoteVerdictHeading(tc.verdict)) || !strings.Contains(out, remoteHead) || !strings.Contains(out, remoteBase) {
 				t.Fatalf("exit=%d out=%q err=%v", ExitCode(err), out, err)
 			}
-			for _, s := range []string{"Summary:", "Blocking problems", "Recommended improvements", "Suggested changes"} {
+			for _, s := range []string{"Veredito:", "Problemas bloqueantes", "Recomendações", "Próximos passos"} {
 				if !strings.Contains(out, s) {
 					t.Fatalf("missing %s: %q", s, out)
 				}
 			}
-			if tc.spec == "" && (!strings.Contains(out, "Business requirements were not validated") || strings.Contains(out, "council: approved")) {
+			if tc.spec == "" && (!strings.Contains(out, "Os requisitos de negócio não foram validados") || strings.Contains(out, "Veredito: Aprovado")) {
 				t.Fatal(out)
 			}
 			m, _ := os.ReadFile(models)
@@ -263,17 +321,13 @@ func TestCouncilRemoteReview(t *testing.T) {
 				if json.Unmarshal(p, &payload) != nil {
 					t.Fatal(string(p))
 				}
-				if !strings.Contains(payload.Body, remoteHead) || !strings.Contains(payload.Body, remoteBase) || !strings.Contains(payload.Body, "    council: "+tc.verdict) {
+				if !strings.Contains(payload.Body, remoteHead) || !strings.Contains(payload.Body, remoteBase) || !strings.Contains(payload.Body, remoteVerdictHeading(tc.verdict)) {
 					t.Fatal(payload.Body)
 				}
-				terminalReport := strings.Split(out, "Comment: ")[0]
-				wantBody := "## dev-trust Council\n\nInformational review only; not a merge decision or formal GitHub review.\n\n"
-				for _, line := range strings.Split(strings.TrimSuffix(terminalReport, "\n"), "\n") {
-					wantBody += "    " + line + "\n"
+				if !strings.HasPrefix(payload.Body, remoteVerdictHeading(tc.verdict)) || !strings.Contains(payload.Body, "<details>") || !strings.Contains(payload.Body, "<summary>Análise completa dos especialistas</summary>") || strings.Contains(out, "<details>") {
+					t.Fatalf("comment/terminal layout: comment=%q terminal=%q", payload.Body, out)
 				}
-				if payload.Body != wantBody {
-					t.Fatalf("comment differs from terminal report: %q", payload.Body)
-				}
+
 			} else if posts != 0 {
 				t.Fatal(string(c))
 			}
@@ -384,14 +438,14 @@ func TestCouncilRemotePublicationBoundary(t *testing.T) {
 				t.Fatalf("posts=%d calls=%s", posts, c)
 			}
 			if kind == "changed-after-post" {
-				want := "council: comment posted at " + remoteURL + "#issuecomment-42; could not confirm the reviewed snapshot is still current (not retried): GitHub pull request changed since review"
+				want := "council: comentário publicado em " + remoteURL + "#issuecomment-42; não foi possível confirmar se a revisão ainda corresponde ao estado atual do PR. Não publique novamente sem verificar o comentário existente: GitHub pull request changed since review"
 				if ExitCode(err) != 1 || out != "" || err.Error() != want {
 					t.Fatalf("out=%q err=%v", out, err)
 				}
 				return
 			}
 			if kind == "ambiguous" {
-				if ExitCode(err) != 1 || out != "" || !strings.Contains(err.Error(), "inspect the PR before rerunning") {
+				if ExitCode(err) != 1 || out != "" || !strings.Contains(err.Error(), "Verifique o PR antes de tentar novamente") {
 					t.Fatalf("out=%q err=%v", out, err)
 				}
 				return
@@ -402,13 +456,92 @@ func TestCouncilRemotePublicationBoundary(t *testing.T) {
 			var payload struct{ Body string }
 			b, _ := os.ReadFile(post)
 			json.Unmarshal(b, &payload)
-			for _, line := range strings.Split(strings.TrimSuffix(payload.Body, "\n"), "\n") {
-				if line != "" && !strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "## ") && !strings.HasPrefix(line, "Reviewed ") && !strings.HasPrefix(line, "Informational ") {
-					t.Fatalf("active line %q", line)
-				}
+			if strings.ContainsAny(payload.Body, "\x1b\r\u202e") || len(payload.Body) > githubpr.MaxCommentBytes || strings.Contains(payload.Body, "[truncated]") ||
+				strings.Contains(payload.Body, "@everyone") || strings.Contains(payload.Body, "<img") || strings.Contains(payload.Body, "[click]") ||
+				!strings.Contains(payload.Body, strings.Repeat("x", 1000)) || !strings.HasPrefix(payload.Body, "## Veredito: Precisa de revisão") {
+				t.Fatalf("unsafe or incomplete comment %q", payload.Body)
 			}
-			if strings.ContainsAny(payload.Body, "\x1b\r\u202e") || len(payload.Body) > 65536 || !strings.Contains(payload.Body, "[truncated]") {
-				t.Fatalf("unsafe/unbounded %q", payload.Body)
+		})
+	}
+}
+
+func TestCouncilRemoteSourceBoundary(t *testing.T) {
+	for _, kind := range []string{"pinned", "missing", "missing-blocked", "invalid"} {
+		t.Run(kind, func(t *testing.T) {
+			_, calls, post, models := remoteFixture(t)
+			councilTestEnv(t, "REMOTE_BODY", "## Acceptance criteria\n- Return the requested value\n")
+			councilTestEnv(t, "REMOTE_SPEC", "- Return the requested value")
+			if strings.HasPrefix(kind, "missing") {
+				councilTestEnv(t, "REMOTE_SOURCE_MISSING", "yes")
+			}
+			if kind == "invalid" {
+				councilTestEnv(t, "REMOTE_SOURCE_INVALID", "yes")
+			}
+			if kind == "missing-blocked" {
+				councilTestEnv(t, "REMOTE_BLOCK", "yes")
+			}
+			out, err := runTrustCapture("council", "pr", remoteURL, "--comment")
+			c, _ := os.ReadFile(calls)
+			m, _ := os.ReadFile(models)
+			if kind == "invalid" {
+				if ExitCode(err) != 1 || out != "" || len(m) != 0 || strings.Contains(string(c), `"POST"`) {
+					t.Fatalf("out=%q err=%v models=%s calls=%s", out, err, m, c)
+				}
+				if _, e := os.Stat(post); !os.IsNotExist(e) {
+					t.Fatalf("invalid source published: %v", e)
+				}
+				return
+			}
+			if string(m) != "security\nperformance\narchitecture\nbusiness\njudge\n" {
+				t.Fatalf("models=%s err=%v", m, err)
+			}
+			if kind == "pinned" && (err != nil || !strings.Contains(out, "Veredito: Aprovado")) {
+				t.Fatalf("out=%q err=%v", out, err)
+			}
+			if kind == "missing" && (ExitCode(err) != 1 || err.Error() != "council: needs_review" || !strings.Contains(out, "Contexto de código incompleto")) {
+				t.Fatalf("out=%q err=%v", out, err)
+			}
+			if kind == "missing-blocked" && (err == nil || err.Error() != "council: blocked" || !strings.Contains(out, "Veredito: Bloqueado") || !strings.Contains(out, "Contexto de código incompleto")) {
+				t.Fatalf("out=%q err=%v", out, err)
+			}
+			if strings.Count(string(c), `"POST"`) != 1 {
+				t.Fatalf("calls=%s", c)
+			}
+		})
+	}
+}
+
+func remoteVerdictHeading(verdict string) string {
+	return map[string]string{"approved": "## Veredito: Aprovado\n", "blocked": "## Veredito: Bloqueado\n", "needs_review": "## Veredito: Precisa de revisão\n"}[verdict]
+}
+
+func TestCouncilSourceEncodedBudgetAndAdvisories(t *testing.T) {
+	for _, advisory := range []bool{false, true} {
+		t.Run(fmt.Sprint(advisory), func(t *testing.T) {
+			c := council.Candidate{Diff: "patch", Spec: "criteria"}
+			source := githubpr.SourceContext{Repository: "fork/widget", Revision: remoteHead,
+				Files: []githubpr.SourceFile{{Path: "a.txt", Content: strings.Repeat("\"", council.MaxInput/2), SHA: remoteBlobSHA()}},
+				Gaps:  []githubpr.SourceGap{{Path: "deleted.txt", Reason: "deleted at reviewed head; no head source", Advisory: advisory}}}
+			if advisory {
+				source.Files[0].Content = remoteSource
+			}
+			if err := councilSourceCandidate(&c, source); err != nil {
+				t.Fatal(err)
+			}
+			encoded, _ := json.Marshal(c.Source)
+			if len(c.Diff)+len(c.Spec)+len(c.Evidence)+len(c.SourceGaps)+len(encoded)-2 > council.MaxInput {
+				t.Fatal("encoded input exceeds budget")
+			}
+			var got githubpr.SourceContext
+			if err := json.Unmarshal([]byte(c.Source), &got); err != nil {
+				t.Fatal(err)
+			}
+			if advisory {
+				if c.SourceGaps != "" || len(got.Files) != 1 || got.Files[0].Content != remoteSource || len(got.Gaps) != 1 || !got.Gaps[0].Advisory {
+					t.Fatalf("lost advisory/full file: %+v %+v", c, got)
+				}
+			} else if c.SourceGaps == "" || len(got.Files) != 0 || len(got.Gaps) != 2 || !strings.Contains(c.SourceGaps, "limite de entrada codificada") {
+				t.Fatalf("missing explicit budget gap: %+v %+v", c, got)
 			}
 		})
 	}

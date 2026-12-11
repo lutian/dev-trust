@@ -302,7 +302,7 @@ func init() {
 	}
 	args := strings.Join(os.Args[1:], " ")
 	if strings.Contains(args, "--method POST") {
-		b, err := io.ReadAll(io.LimitReader(os.Stdin, commentLimit+1024))
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, MaxCommentBytes+1024))
 		var body map[string]string
 		if err != nil || json.Unmarshal(b, &body) != nil || body["body"] != "verdict" {
 			os.Exit(2)
@@ -369,7 +369,7 @@ func TestInvalidTargetAndComment(t *testing.T) {
 	if _, err := c.Fetch(context.Background(), Target{Owner: "--hostname", Repo: "repo", Number: 12}); err == nil || len(*calls) != 0 {
 		t.Fatal("invalid target invoked gh")
 	}
-	for _, body := range []string{"", strings.Repeat("a", commentLimit+1)} {
+	for _, body := range []string{"", strings.Repeat("a", MaxCommentBytes+1)} {
 		rs := goodResponses()
 		c, calls := fake(rs...)
 		s, err := c.Fetch(context.Background(), target)

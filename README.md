@@ -91,9 +91,11 @@ findings and limitations; it does not skip the remaining specialists or judge.
 | `needs_review` (Needs review) | Material evidence or business criteria are missing; **not approval** | 1 |
 | `blocked` | Confirmed blocking problems require fixes, even if other coverage is incomplete | 1 |
 
-Reports use the supplied patch, criteria and available evidence only. They do
-not invent tests, test results, measurements or reviewer scores. Council does
-not run tests; passing supplied validation is not proof of unreviewed behavior.
+Reports are in Brazilian Portuguese by default and use the supplied patch,
+criteria and available evidence. GitHub PR reviews also receive bounded source
+context pinned to the reviewed HEAD. They do not invent tests, test results,
+measurements or reviewer scores. Council does not run tests; passing supplied
+validation is not proof of unreviewed behavior.
 
 Reviews run in empty temporary
 workspaces. Claude runs without tools, Codex uses read-only mode with shell
@@ -121,10 +123,11 @@ committed diff at HEAD, and a committed regular specification file inside the
 checkout. It reads specification bytes from that commit, not a mutable local
 snapshot. `--base-ref` selects the merge base with HEAD; the default is `HEAD^`.
 `--feature` is passed as labeled untrusted context in the candidate's `evidence`,
-not as a scope filter. The council sees only that
-diff, specification and, for PRs, a bounded successful-evidence summary: **not the
-whole repository or running application**. It cannot prove behavior or replace
-tests. Large candidates over 512 KiB fail; split the work for manual review, not
+not as a scope filter. Local reviews see that diff, specification and, for the
+local PR gate, a bounded successful-evidence summary: **not the whole repository
+or running application**. GitHub URL reviews additionally read bounded supporting
+source at the immutable PR HEAD, without broadening review beyond the changes.
+Council cannot prove behavior or replace tests. Large candidates over 512 KiB fail; split the work for manual review, not
 by narrowing the PR gate. Mode `new` uses agent-first greenfield architecture
 instructions, `legacy` uses legacy guidance, and uninitialized projects are neutral.
 
@@ -144,26 +147,22 @@ upstream and settings are checked
 again after the review; drift requires fresh evidence/review. Raw model
 output is **never automatically published** in PR bodies or comments. Manual
 `council run` and non-JSON PR runs print the judge's local report after candidate
-revalidation: the verdict, executive summary, and all three sections (blocking
-problems, recommended improvements, suggested changes). Empty sections say
-`None.`. A `needs_review` or blocked review prints its report before returning
-`council: needs_review` or `council: blocked` as an error. Needs-review reports
-and reports with incomplete specialists also show each role's status, available
-finding evidence/location/remediation and limitations separately from the summary,
-so summary clipping does not hide incomplete coverage. Invalid or stale reviews
-print no council report. `pr --json` returns a single machine-readable response
-without review text.
+revalidation: the complete Portuguese report: verdict, rationale, blocking
+findings, recommendations, next steps, and every specialist's status, findings
+and limitations. A `needs_review` or blocked review prints its report before
+returning `council: needs_review` or `council: blocked` as an error. Invalid or
+stale reviews print no council report. `pr --json` returns a single
+machine-readable response without review text.
 
-The report, including the optional GitHub comment, is bounded below 64 KiB.
-Summary and individual items are limited to 256 Unicode code points (128 when
-specialist coverage is included), with at most six items per section. Coverage
-shows all four roles, up to 256 code points per limitation, and one finding per
-role with up to 128 code points per field. `[truncated]` and omitted-item/finding
-counts disclose clipping. Model-supplied values
-are quoted with ASCII escaping, so newlines, terminal escape sequences and
-Unicode direction controls cannot forge report headings or manipulate the
-terminal. The report is local feedback, not automatically applied code or
-published evidence. Success exits 0, review/configuration failures exit 1 and
+Reports preserve the judge's rationale, every specialist finding and limitation,
+and all next validation steps. Model text is rendered as safe Markdown text, not
+trusted HTML, links, mentions, or terminal control sequences. The complete
+terminal report is not shortened. GitHub comments lead with the verdict and
+rationale, then priorities and next steps; complete specialist reports are in an
+expandable section. A comment is posted only if the complete rendered body fits
+the GitHub comment limit. If it does not fit, the full report is printed locally
+and no partial comment is posted. The report is informational, not automatically
+applied code or published evidence. Success exits 0, review/configuration failures exit 1 and
 usage errors exit 2.
 
 This is opt-in **local** defense, not a GitHub ruleset: raw `gh`, APIs, other
@@ -184,9 +183,14 @@ dev-trust council pr https://github.com/OWNER/REPO/pull/123 --spec /path/to/requ
 
 Only open **GitHub.com** PRs with an inspectable textual patch are supported.
 URLs must be HTTPS, with no credentials, query or fragment. Binary, patchless,
-truncated or unsupported diffs fail closed. This command does not clone the PR,
-run its tests, install its dependencies, or create a worktree. Local
-`council on/off` settings are neither read nor changed.
+truncated or unsupported diffs fail closed. Source files changed by the patch and
+bounded relative JS/TS dependencies are read from the PR's immutable head commit;
+they support understanding the diff and do not expand what is being reviewed.
+Files are never checked out or executed. Symlinks, submodules, unsafe paths,
+dynamic resolution, aliases and configured package mappings are not followed;
+unavailable or unresolvable material context is disclosed and prevents approval.
+This command does not run PR tests or install dependencies. Local `council on/off`
+settings are neither read nor changed.
 
 `--spec FILE` reads a local nonempty regular file (at most 512 KiB, bounded
 during reading); invalid explicit files fail rather than falling back. Otherwise
@@ -212,8 +216,8 @@ the description uses this deliberately conservative grammar:
 With or without criteria, all four specialists and the judge run. Without
 criteria, the business specialist assesses only observable evidence, not invented
 requirements. The report explicitly says business requirements were not validated
-and returns **needs_review**, never approval. Material gaps in any specialist's
-review also prevent approval and identify what needs validation. Confirmed
+and returns **needs_review**, never approval. Material source or review gaps also
+prevent approval and identify what needs validation. Confirmed
 technical blockers and requirement failures produce **blocked**, with any missing
 coverage still disclosed. Neither outcome is proof of correctness.
 
@@ -221,15 +225,43 @@ The terminal report includes the reviewed head/base SHAs, verdict, summary,
 blocking problems, recommendations and suggestions. `--comment` publishes this
 informational report even for needs-review or blocked verdicts, as one general comment
 on the same PR, **not** GitHub approve/request-changes and never a merge decision.
-Model values are clipped, ASCII-quoted and confined to an indented Markdown code
-block, so mentions, links, HTML, Markdown and control sequences are inert.
-A successful publication prints the validated comment URL.
+The judge's rationale comes first, followed by priorities and validation steps.
+The terminal expands all specialist evidence; the GitHub Markdown comment keeps
+that complete evidence in an expandable section. No finding or description is
+silently shortened or omitted. Model-authored Markdown, HTML, links and mentions
+are neutralized, and terminal control sequences are removed. A successful
+publication prints the validated comment URL.
 
-Install and authenticate `gh` for github.com: metadata/diff access is required
+A complete comment must fit **65,536 bytes**, including Markdown and reviewed
+SHAs. If it does not fit, the command revalidates the snapshot, prints the full
+terminal report and a Portuguese limit error, exits 1 and makes **no POST**.
+It never splits a review into multiple comments or publishes only part of it.
+
+Source context is read from the PR head repository (including forks) by immutable
+commit and verified Git objects, never from a mutable branch or checkout. Changed
+text files and resolvable relative JS/TS dependencies are supporting evidence
+only: unchanged code is not additional review scope. Only whole files are sent.
+The **512 KiB** candidate budget reserves the diff, spec and metadata first and
+counts the complete encoded source, including escaping and context metadata.
+Acquisition is also bounded by 64 paths, 256 requests, eight dependency levels
+and two minutes. Dynamic/alias resolution is not exhaustive; third-party packages
+are not treated as missing repository files.
+
+Missing, unavailable, non-text or over-budget source is disclosed in Portuguese
+and materially missing context deterministically prevents approval, even if the
+judge approves; confirmed blockers still take precedence. Deleted-at-head paths
+and general resolution limits are advisory disclosures, not automatic failures.
+Specialists can still identify material missing dependencies. If even the context
+metadata cannot fit, the candidate is rejected rather than clipped. Invalid source
+identity, unsafe paths or integrity errors stop review without a report or POST.
+Source is untrusted evidence, never permission for model tools, network access,
+execution or checkout.
+
+Install and authenticate `gh` for github.com: metadata/diff/source access is required
 (including access to private repositories); `--comment` additionally needs
 permission to create issue comments (for example Issues or Pull requests write
 with a fine-grained token, subject to repository policy). PR title, description,
-patch and selected spec are sent to the selected provider: private source
+patch, selected spec and acquired source context are sent to the selected provider: private source
 may leave GitHub and your machine, incur costs and be retained under provider
 policies. Check these policies before running a review.
 

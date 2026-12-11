@@ -125,7 +125,7 @@ func TestIncompleteSpecialistsReachJudge(t *testing.T) {
 			if scenario != "judge-needs" && scenario != "mandatory" && !strings.Contains(got.Summary, "Missing contract") {
 				t.Fatalf("lost limitation: %+v", got)
 			}
-			if scenario == "security" && !strings.Contains(got.Summary, "Technical assessment (not approval): Candidate passed") {
+			if scenario == "security" && !strings.Contains(got.Summary, "Candidate passed\nPrecisa de revisão:") {
 				t.Fatalf("lost judge rationale when blocking approval: %+v", got)
 			}
 			if strings.Contains(scenario, "judge-needs") && (!strings.Contains(got.Summary, "Missing runtime evidence") || got.SuggestedChanges[0] != "Run the documented integration test") {

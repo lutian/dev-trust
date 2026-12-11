@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -28,7 +27,7 @@ blocking problems. Both exit 1 and prevent the enabled local PR gate from creati
 a PR. Reports disclose coverage, limitations and available findings; Council does
 not run tests or invent test results or scores. --comment explicitly publishes one
 informational report to the same PR, including non-approval; without it no comment
-is posted. See README for evidence limits and provider/data policy.`
+is posted. Reports are complete pt-BR Markdown; terminal evidence is expanded.\nPR source is pinned to HEAD, untrusted and limited to whole files within the\n512 KiB candidate budget. Material missing context prevents approval. A comment\nover 65,536 bytes is not posted; the full report remains in the terminal.\nSee README for evidence limits and provider/data policy.`
 
 type councilState struct {
 	Enabled bool `json:"enabled"`
@@ -292,70 +291,8 @@ func executeCouncil(root, spec, ref, evidence string, out io.Writer, validate fu
 	return nil
 }
 
-// Bound and ASCII-quote model values before rendering. With coverage, the 19
-// summary/section values use 128 runes, leaving room for four specialist records
-// (256-rune limitations and one finding with four 128-rune fields each). Even
-// worst-case escaping plus Markdown indentation stays below 64 KiB.
 func councilLocalReport(report council.Report) string {
-	coverage := report.Verdict == council.VerdictNeedsReview
-	for _, review := range report.Reviews {
-		coverage = coverage || review.Status == "incomplete"
-	}
-	quoteLimit := func(value string, limit int) string {
-		runes := []rune(value)
-		if len(runes) > limit {
-			return strconv.QuoteToASCII(string(runes[:limit])) + " [truncated]"
-		}
-		return strconv.QuoteToASCII(value)
-	}
-	limit := 256
-	if coverage {
-		limit = 128
-	}
-	quote := func(value string) string { return quoteLimit(value, limit) }
-	var out strings.Builder
-	fmt.Fprintf(&out, "council: %s\nSummary: %s\n", report.Verdict, quote(report.Summary))
-	if report.Verdict == council.VerdictNeedsReview {
-		out.WriteString("Not approved: material evidence is insufficient. Resolve the review gaps and rerun validation before approval.\n")
-	}
-	for _, section := range []struct {
-		title string
-		items []string
-	}{
-		{"1. Blocking problems (required fixes)", report.Blockers},
-		{"2. Recommended improvements", report.Recommendations},
-		{"3. Suggested changes", report.SuggestedChanges},
-	} {
-		fmt.Fprintf(&out, "\n### %s\n", section.title)
-		if len(section.items) == 0 {
-			out.WriteString("- None.\n")
-		}
-		for _, item := range section.items[:min(len(section.items), 6)] {
-			fmt.Fprintf(&out, "- %s\n", quote(item))
-		}
-		if len(section.items) > 6 {
-			fmt.Fprintf(&out, "- [%d additional items omitted]\n", len(section.items)-6)
-		}
-	}
-	if coverage {
-		out.WriteString("\n### Specialist coverage and evidence\n")
-		for _, review := range report.Reviews[:min(len(report.Reviews), 4)] {
-			fmt.Fprintf(&out, "- Role: %s; status: %s\n", quoteLimit(review.Role, 16), quoteLimit(review.Status, 16))
-			if review.Limitations != "" {
-				fmt.Fprintf(&out, "  Limitations: %s\n", quoteLimit(review.Limitations, 256))
-			}
-			if len(review.Findings) == 0 {
-				out.WriteString("  Findings: none reported (not proof of correctness).\n")
-			}
-			for _, finding := range review.Findings[:min(len(review.Findings), 1)] {
-				fmt.Fprintf(&out, "  Finding: %s at %s\n  Evidence: %s\n  Remediation: %s\n", quoteLimit(finding.Class, 128), quoteLimit(finding.Location, 128), quoteLimit(finding.Detail, 128), quoteLimit(finding.Remediation, 128))
-			}
-			if len(review.Findings) > 1 {
-				fmt.Fprintf(&out, "  [%d additional findings omitted]\n", len(review.Findings)-1)
-			}
-		}
-	}
-	return out.String()
+	return council.RenderReport(report)
 }
 
 // Resolve the target through the feature branch's upstream remote, never the

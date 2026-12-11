@@ -41,7 +41,7 @@ func TestPartialProcess(t *testing.T) {
 	}
 	fmt.Fprintf(f, "%s %d\n", role, os.Getpid())
 	f.Close()
-	if !strings.Contains(input.Instructions, "business reviewer must assess observable") || !strings.Contains(input.Instructions, "findings, not proof") {
+	if !strings.Contains(input.Instructions, "revisor de negócio deve avaliar o comportamento observável") || !strings.Contains(input.Instructions, "achados, não prova") {
 		os.Exit(2)
 	}
 	if role == "judge" {
@@ -53,7 +53,7 @@ func TestPartialProcess(t *testing.T) {
 				os.Exit(2)
 			}
 		}
-		if !strings.Contains(input.Instructions, "not full approval") || !strings.Contains(input.Instructions, `approved|approved_with_notes|blocked`) {
+		if !strings.Contains(input.Instructions, "nem aprovação completa") || !strings.Contains(input.Instructions, `approved|approved_with_notes|blocked`) {
 			os.Exit(2)
 		}
 		switch scenario {
@@ -74,7 +74,7 @@ func TestPartialProcess(t *testing.T) {
 		if len(input.Reviews) != 0 {
 			os.Exit(2)
 		}
-		if role == "architecture" && !strings.Contains(input.Instructions, "legacy profile") {
+		if role == "architecture" && !strings.Contains(input.Instructions, "perfil de arquitetura legada") {
 			os.Exit(2)
 		}
 		if role == "security" {
@@ -129,20 +129,20 @@ func TestRunPartial(t *testing.T) {
 			if err != nil || got.Verdict != tc.verdict || len(got.Reviews) != 4 {
 				t.Fatalf("got %+v, %v", got, err)
 			}
-			judgeSummary := "Needs review: material evidence is insufficient.\nTechnical assessment (not approval): All checks passed."
+			judgeSummary := "All checks passed.\nPrecisa de revisão: as evidências materiais são insuficientes; a avaliação acima não é aprovação."
 			if tc.scenario == "notes" {
-				judgeSummary = "Needs review: material evidence is insufficient.\nTechnical assessment (not approval): Technical findings"
+				judgeSummary = "Technical findings\nPrecisa de revisão: as evidências materiais são insuficientes; a avaliação acima não é aprovação."
 			}
-			gaps := "Business requirements were not validated.\n"
+			gaps := "Os requisitos de negócio não foram validados."
 			if tc.scenario == "blocked" {
 				judgeSummary = "Technical blocker"
 			} else if tc.scenario == "incomplete" {
-				gaps += "security review incomplete: Missing technical context\n"
+				gaps += "\nRevisão de Segurança incompleta: Missing technical context"
 			}
-			if want := gaps + judgeSummary; got.Summary != want {
+			if want := judgeSummary + "\n" + gaps; got.Summary != want {
 				t.Fatalf("summary = %q, want %q", got.Summary, want)
 			}
-			if tc.scenario == "blocked" && (!reflect.DeepEqual(got.Blockers, []string{"Concrete regression"}) || !reflect.DeepEqual(got.SuggestedChanges, []string{"Fix regression", "Supply business requirements and acceptance criteria, then rerun the council."})) {
+			if tc.scenario == "blocked" && (!reflect.DeepEqual(got.Blockers, []string{"Concrete regression"}) || !reflect.DeepEqual(got.SuggestedChanges, []string{"Fix regression", "Forneça os requisitos de negócio e critérios de aceite e execute o conselho novamente."})) {
 				t.Fatalf("blocker changed: %+v", got)
 			}
 			if tc.scenario == "notes" && !reflect.DeepEqual(got.Recommendations, []string{"Measure load"}) {

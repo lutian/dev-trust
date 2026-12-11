@@ -8,7 +8,10 @@ target, err := githubpr.ParseURL("https://github.com/owner/repo/pull/12")
 // Handle err.
 client := githubpr.Client{} // Uses configured gh authentication.
 snapshot, err := client.Fetch(ctx, target)
-// Review snapshot.Title, Body and Diff; handle err before reviewing.
+// Source is supporting evidence; the diff remains the review scope.
+source, err := client.ReadContext(ctx, snapshot, remainingContentBytes)
+// Handle err; include source.Gaps and bound the final serialized context too.
+// Review snapshot.Title, Body, Diff and source; never execute source.
 err = client.EnsureCurrent(ctx, snapshot) // Optional terminal-output preflight.
 // Only on explicit caller authorization:
 link, err := client.Comment(ctx, snapshot, verdict)
@@ -28,7 +31,7 @@ ID/number, open state, both repository IDs/names, refs/SHAs, changed-file count,
 body and title. Metadata must match before and after diff retrieval, and again
 immediately before posting. A null body is normalized to an empty string.
 
-Every subprocess is `gh api --hostname github.com` with a fixed numeric target
+Every subprocess is `gh api --hostname github.com` with a validated fixed target
 route and an explicit method. Metadata and diff GETs use
 `repos/{owner}/{repo}/pulls/{number}`. The single comment POST uses
 `repos/{owner}/{repo}/issues/{number}/comments` and JSON on stdin, never actor text
@@ -57,6 +60,57 @@ read, never retries (including ambiguous failures), and requires a valid same-PR
 GitHub issue-comment link in a successful response. A response or transport
 failure may mean a comment was already posted; callers must not automatically
 retry it. An explicit POST can notify PR participants.
+
+## Pinned source evidence
+
+`ReadContext(ctx, snapshot, maxBytes)` accepts only an original, unmodified
+snapshot from `Fetch`. It returns `SourceContext{Repository, Revision, Files,
+Gaps}`. Each `SourceFile` has its repository-relative `Path`, complete UTF-8
+`Content`, and Git blob `SHA`; each gap has `Path` and `Reason`. Deleted files
+have explicit gaps because they have no source at the reviewed head. Textual
+additions and renames use their new paths. Safe C-quoted Git paths (including
+octal UTF-8 escapes) are decoded, not replaced with guessed paths. Unsupported
+or unsafe changed paths fail before source requests.
+
+Source GETs use the sealed **head repository**, including forks, and full
+40-digit SHA routes: `repos/{head-repository}/git/commits/{head-sha}`, then
+`git/trees/{tree-sha}` and `git/blobs/{blob-sha}`. No branch, contents URL,
+recursive-tree query, API-returned URL or external import URL is followed.
+Commit/tree/blob response identities must match; decoded blob bytes must match
+the tree entry's size and Git SHA-1. Integrity failures discard the entire result.
+Only regular blob modes `100644` and `100755` are accepted. Symlinks, gitlinks,
+and directories are never treated as files. Paths reject traversal, absolute
+paths, controls/format controls, backslashes, percent escapes, colons, query and
+fragment characters. Missing, non-text, unavailable, non-regular or over-budget
+files produce gaps, never partial content. Responses and subprocess stderr stay
+bounded; transport errors never expose upstream output.
+
+Acquisition is deterministic: changed paths, dependency references, final files
+and gaps are sorted. Directory trees are cached only within one call. A FIFO
+walk prioritizes changed files before dependencies. Limits per call are 512 KiB
+of complete content (or the caller's smaller `maxBytes`), 64 considered paths,
+64 gaps, 256 requests, dependency depth 8, and two minutes total, with the existing
+30-second request timeout and any shorter caller deadline. An exhausted limit
+is disclosed as a gap; excessive gap counts have a final aggregate gap. A tree
+response is limited to 1 MiB and a blob response to 2 MiB. Large/truncated trees
+are unavailable evidence, not a reason to switch to a mutable endpoint.
+
+Static JS/TS scanning supports literal relative `import`, `export ... from`,
+`require`, and literal `import(...)`; it tries the exact path, common JS/TS/JSON
+extensions for extensionless references, then common `index` files. It recurses
+through JS/TS sources only. It is a conservative textual scan, not a language
+parser: comments/strings can yield extra references, and computed imports,
+package resolution, framework `use`, aliases, package manifests and tsconfig
+mapping are not exhaustively resolved. Detected packages/aliases and potential
+dynamic/framework references disclose this limitation as a gap. No code,
+checkout, dependency install or model-directed networking occurs. This is
+supporting evidence for changed code, not a claim to have reviewed the whole repo.
+
+`maxBytes` counts content bytes **only**: reserve diff/spec/evidence budget before
+calling, then also bound the entire serialized context (paths, metadata, gaps,
+JSON escaping). A non-positive budget performs no source requests and returns a
+gap. `MaxCommentBytes` exports the unchanged 64 KiB single-comment byte limit;
+callers must print/post all or nothing, not split or truncate to fit it.
 
 Tests use an injected process seam and a fake `gh` executable in test-owned system
 temporary directories. They never contact GitHub or create real comments.

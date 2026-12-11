@@ -262,7 +262,7 @@ func TestCouncilProviderSelection(t *testing.T) {
 				if mode == "local" && out != councilOKOutput {
 					t.Fatalf("%q", out)
 				}
-				if mode == "remote" && !strings.Contains(out, "council: needs_review\n") {
+				if mode == "remote" && !strings.Contains(out, "## Veredito: Precisa de revisão\n") {
 					t.Fatalf("%q", out)
 				}
 			})
@@ -544,7 +544,7 @@ func TestCouncilUsageAndManualWhileDisabled(t *testing.T) {
 	}
 }
 
-const councilOKOutput = "council: approved\nSummary: \"OK\"\n\n### 1. Blocking problems (required fixes)\n- None.\n\n### 2. Recommended improvements\n- None.\n\n### 3. Suggested changes\n- None.\n"
+const councilOKOutput = "## Veredito: Aprovado\n\nOK\n\n### Problemas bloqueantes\n\nNenhum informado.\n\n### Recomendações\n\nNenhum informado.\n\n### Próximos passos\n\nNenhum informado.\n\n### Análise dos especialistas\n\n#### Segurança — Revisão completa\n\nNenhum achado informado.\n\n#### Desempenho — Revisão completa\n\nNenhum achado informado.\n\n#### Arquitetura — Revisão completa\n\nNenhum achado informado.\n\n#### Regras de negócio — Revisão completa\n\nNenhum achado informado.\n"
 
 func TestCouncilLocalReport(t *testing.T) {
 	for _, scenario := range []string{"ok", "blocked", "report", "long-report", "incomplete", "invalid", "drift"} {
@@ -598,7 +598,7 @@ func TestCouncilLocalReport(t *testing.T) {
 						t.Fatalf("unexpected output: %q", out)
 					}
 				} else {
-					for _, section := range []string{"Summary:", "### 1. Blocking problems (required fixes)", "### 2. Recommended improvements", "### 3. Suggested changes"} {
+					for _, section := range []string{"## Veredito:", "### Problemas bloqueantes", "### Recomendações", "### Próximos passos"} {
 						if !strings.Contains(out, section) {
 							t.Fatalf("missing %q: %q", section, out)
 						}
@@ -607,7 +607,7 @@ func TestCouncilLocalReport(t *testing.T) {
 						t.Fatalf("output=%q", out)
 					}
 					if scenario == "blocked" {
-						if !strings.Contains(out, "council: blocked\nSummary: \"No\"") || !strings.Contains(out, "- \"Fix\"\n") || err.Error() != "council: blocked" {
+						if !strings.Contains(out, "## Veredito: Bloqueado\n\nNo") || !strings.Contains(out, "- Fix\n") || err.Error() != "council: blocked" {
 							t.Fatalf("blocked: %q %v", out, err)
 						}
 					}
@@ -615,14 +615,14 @@ func TestCouncilLocalReport(t *testing.T) {
 						if err == nil || err.Error() != "council: needs_review" || ExitCode(err) != 1 {
 							t.Fatalf("non-approval: %q %v", out, err)
 						}
-						for _, text := range []string{"council: needs_review", "security", "incomplete", "performance", "architecture", "business", "Authorization contract unavailable", "a.txt:1", "Confirmed unsafe access", "Check authorization"} {
+						for _, text := range []string{"Veredito: Precisa de revisão", "Segurança", "Revisão incompleta", "Desempenho", "Arquitetura", "Regras de negócio", "Authorization contract unavailable", "a.\u200btxt:1", "Confirmed unsafe access", "Check authorization"} {
 							if !strings.Contains(out, text) {
 								t.Fatalf("missing %q: %q", text, out)
 							}
 						}
 					}
 					if scenario == "report" {
-						for _, text := range []string{`Summary: "Review\nsummary\x1b[31m\u202e"`, `- "Keep\tchecking"`, `- "Use\rcode"`} {
+						for _, text := range []string{"Review\nsummary", "- Keep checking", "- Use\n  code"} {
 							if !strings.Contains(out, text) {
 								t.Fatalf("missing escaped %q: %q", text, out)
 							}
@@ -632,7 +632,7 @@ func TestCouncilLocalReport(t *testing.T) {
 						}
 					}
 					if scenario == "long-report" {
-						if len(out) > 64<<10 || !strings.Contains(out, "[truncated]") || !strings.Contains(out, "3 additional items omitted") {
+						if strings.Contains(out, "[truncated]") || strings.Contains(out, "items omitted") || strings.Count(out, strings.Repeat("x", 300)) != 10 {
 							t.Fatalf("unbounded/unmarked report (%d bytes): %q", len(out), out)
 						}
 					}

@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	metadataLimit  = 1 << 20
-	diffLimit      = 4 << 20
-	commentLimit   = 64 << 10
-	requestTimeout = 30 * time.Second
+	metadataLimit = 1 << 20
+	diffLimit     = 4 << 20
+	// MaxCommentBytes is the all-or-nothing byte limit for a single comment.
+	MaxCommentBytes = 64 << 10
+	requestTimeout  = 30 * time.Second
 )
 
 var (
@@ -98,6 +99,10 @@ func (c Client) request(ctx context.Context, t Target, method, accept string, in
 	if method == "POST" {
 		route = fmt.Sprintf("repos/%s/%s/issues/%d/comments", t.Owner, t.Repo, t.Number)
 	}
+	return c.transport(ctx, method, route, accept, input, limit)
+}
+
+func (c Client) transport(ctx context.Context, method, route, accept string, input []byte, limit int) ([]byte, error) {
 	args := []string{"api", "--hostname", "github.com", "--method", method, route, "--header", "Accept: " + accept}
 	if input != nil {
 		args = append(args, "--input", "-")
@@ -212,10 +217,10 @@ func (c Client) Fetch(ctx context.Context, t Target) (Snapshot, error) {
 // EnsureCurrent rejects modified snapshots and changed review inputs on GitHub.
 // This is a preflight, not an atomic compare-and-post guarantee from GitHub.
 func (c Client) EnsureCurrent(ctx context.Context, s Snapshot) error {
-	m := s.identity
-	if m.ID == 0 || !canonical(s.Target) || m.Number != s.Target.Number || m.Base.Repo.FullName != s.Target.Owner+"/"+s.Target.Repo || s.Head != m.Head.SHA || s.Base != m.Base.SHA || s.Body != m.Body || s.Title != m.Title || sha256.Sum256([]byte(s.Diff)) != s.diffHash {
+	if !validSnapshot(s) {
 		return errors.New("invalid or modified GitHub snapshot")
 	}
+	m := s.identity
 	current, err := c.readMetadata(ctx, s.Target)
 	if err != nil {
 		return err
@@ -226,10 +231,15 @@ func (c Client) EnsureCurrent(ctx context.Context, s Snapshot) error {
 	return nil
 }
 
+func validSnapshot(s Snapshot) bool {
+	m := s.identity
+	return m.ID != 0 && canonical(s.Target) && m.Number == s.Target.Number && m.Base.Repo.FullName == s.Target.Owner+"/"+s.Target.Repo && s.Head == m.Head.SHA && s.Base == m.Base.SHA && s.Body == m.Body && s.Title == m.Title && sha256.Sum256([]byte(s.Diff)) == s.diffHash
+}
+
 // Comment rechecks review inputs, then makes exactly one explicit POST. A failed
 // or ambiguous POST is never retried: it may already have created a comment.
 func (c Client) Comment(ctx context.Context, s Snapshot, body string) (string, error) {
-	if strings.TrimSpace(body) == "" || len(body) > commentLimit {
+	if strings.TrimSpace(body) == "" || len(body) > MaxCommentBytes {
 		return "", errors.New("comment is empty or exceeds the size limit")
 	}
 	if err := c.EnsureCurrent(ctx, s); err != nil {

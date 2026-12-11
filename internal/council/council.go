@@ -29,6 +29,10 @@ type Candidate struct {
 	Diff     string `json:"diff"`
 	Spec     string `json:"spec"`
 	Evidence string `json:"evidence,omitempty"`
+	// Source contains complete encoded, pinned source as untrusted supporting evidence.
+	// Strings keep local snapshots comparable; empty values preserve local review.
+	Source     string `json:"source,omitempty"`
+	SourceGaps string `json:"source_gaps,omitempty"`
 }
 
 type Finding struct {
@@ -86,7 +90,8 @@ func RunPartial(ctx context.Context, c Candidate, runners Runners) (Report, erro
 }
 
 func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Report, error) {
-	if len(c.Diff)+len(c.Spec)+len(c.Evidence) > MaxInput {
+	encodedSource, _ := json.Marshal(c.Source)
+	if len(c.Diff)+len(c.Spec)+len(c.Evidence)+len(c.SourceGaps)+len(encodedSource)-2 > MaxInput {
 		return Report{}, errors.New("candidate exceeds 512 KiB; narrow the review scope")
 	}
 	if runners.executable == "" || len(runners.models) != 3 {
@@ -100,8 +105,12 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 	instructions := prompt
 	if partial {
 		instructions = partialPrompt
-		gaps = append(gaps, "Business requirements were not validated.")
-		nextSteps = append(nextSteps, "Supply business requirements and acceptance criteria, then rerun the council.")
+		gaps = append(gaps, "Os requisitos de negócio não foram validados.")
+		nextSteps = append(nextSteps, "Forneça os requisitos de negócio e critérios de aceite e execute o conselho novamente.")
+	}
+	if c.SourceGaps != "" {
+		gaps = append(gaps, c.SourceGaps)
+		nextSteps = append(nextSteps, "Disponibilize o contexto de código ausente ou reduza o candidato para respeitar o limite de entrada e execute o conselho novamente.")
 	}
 	for _, role := range reviewerRoles {
 		var review reviewResponse
@@ -117,12 +126,12 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 				return Report{}, fmt.Errorf("%s: invalid finding", role)
 			}
 			if !partial && role == "business" && (f.Class == "requirement_failure" || strings.Contains(f.Detail, "[FALHA DE REQUISITO]")) {
-				mandatory = append(mandatory, fmt.Sprintf("Requirement failure at %s: %s. Correction: %s", f.Location, f.Detail, f.Remediation))
+				mandatory = append(mandatory, fmt.Sprintf("Falha de requisito em %s: %s. Correção: %s", f.Location, f.Detail, f.Remediation))
 			}
 		}
 		if review.Status == "incomplete" {
-			gaps = append(gaps, fmt.Sprintf("%s review incomplete: %s", role, review.Limitations))
-			nextSteps = append(nextSteps, fmt.Sprintf("Resolve the %s review limitation and rerun validation: %s", role, review.Limitations))
+			gaps = append(gaps, fmt.Sprintf("Revisão de %s incompleta: %s", reportLabel(role), review.Limitations))
+			nextSteps = append(nextSteps, fmt.Sprintf("Resolva a limitação da revisão de %s e execute a validação novamente: %s", reportLabel(role), review.Limitations))
 		}
 		reviews = append(reviews, Review{role, review.Status, review.Findings, review.Limitations})
 	}
@@ -143,7 +152,7 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 	}
 	if len(mandatory) > 0 {
 		if report.Verdict != "blocked" {
-			report.Summary = "Blocked: the business review found a requirement failure."
+			report.Summary += "\nBloqueado: a revisão de negócio identificou uma falha de requisito."
 		}
 		report.Verdict = "blocked"
 		report.Blockers = append(report.Blockers, mandatory...)
@@ -151,9 +160,9 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 	if len(gaps) > 0 {
 		if report.Verdict == "approved" || report.Verdict == "approved_with_notes" {
 			report.Verdict = VerdictNeedsReview
-			report.Summary = "Needs review: material evidence is insufficient.\nTechnical assessment (not approval): " + report.Summary
+			report.Summary += "\nPrecisa de revisão: as evidências materiais são insuficientes; a avaliação acima não é aprovação."
 		}
-		report.Summary = strings.Join(gaps, "\n") + "\n" + report.Summary
+		report.Summary += "\n" + strings.Join(gaps, "\n")
 		report.SuggestedChanges = append(report.SuggestedChanges, nextSteps...)
 	}
 	return Report{report.Verdict, report.Summary, report.Blockers, report.Recommendations, report.SuggestedChanges, reviews}, nil
