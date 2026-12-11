@@ -419,13 +419,23 @@ func safeReference(ref string) bool {
 }
 func dependencyCandidates(p string) []string {
 	result := []string{p}
-	if path.Ext(p) == "" {
-		for _, ext := range []string{".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".json"} {
-			result = append(result, p+ext)
+	ext := path.Ext(p)
+	stem := strings.TrimSuffix(p, ext)
+	switch ext {
+	case ".js":
+		result = append(result, stem+".ts", stem+".tsx")
+	case ".mjs":
+		result = append(result, stem+".mts")
+	case ".cjs":
+		result = append(result, stem+".cts")
+	}
+	if ext == "" {
+		for _, extension := range []string{".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".json"} {
+			result = append(result, p+extension)
 		}
 	}
-	for _, ext := range []string{".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".json"} {
-		result = append(result, p+"/index"+ext)
+	for _, extension := range []string{".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".json"} {
+		result = append(result, p+"/index"+extension)
 	}
 	return result
 }

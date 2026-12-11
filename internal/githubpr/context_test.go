@@ -141,6 +141,41 @@ func TestS4ReadContextPinnedCompleteDependencies(t *testing.T) {
 		t.Fatalf("unstable: %+v %v", again, err)
 	}
 }
+func TestS4ReadContextResolvesEmittedExtensionsToTypeScript(t *testing.T) {
+	for _, tc := range []struct {
+		name, reference, sourcePath, source, alternatePath, alternateSource string
+	}{
+		{name: "js to ts", reference: "./dep.js", sourcePath: "dep.ts", source: "export const value = 1;\n"},
+		{name: "js to tsx", reference: "./dep.js", sourcePath: "dep.tsx", source: "export const value = 2;\n"},
+		{name: "mjs to mts", reference: "./dep.mjs", sourcePath: "dep.mts", source: "export const value = 3;\n"},
+		{name: "cjs to cts", reference: "./dep.cjs", sourcePath: "dep.cts", source: "module.exports = 4;\n"},
+		{name: "exact JavaScript takes precedence", reference: "./dep.js", sourcePath: "dep.js", source: "module.exports = 5;\n", alternatePath: "dep.ts", alternateSource: "export const value = 6;\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main := "import './dep.js';\n"
+			if tc.reference != "./dep.js" {
+				main = "import '" + tc.reference + "';\n"
+			}
+			files := map[string]string{"main.js": main, tc.sourcePath: tc.source}
+			if tc.alternatePath != "" {
+				files[tc.alternatePath] = tc.alternateSource
+			}
+			c, s, _ := sourceFixture(t, sourcePatch("main.js"), files, nil)
+			got, err := c.ReadContext(context.Background(), s, 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]string{}
+			for _, f := range got.Files {
+				seen[f.Path] = f.Content
+			}
+			if len(seen) != 2 || seen["main.js"] != main || seen[tc.sourcePath] != tc.source {
+				t.Fatalf("resolved files: %#v; gaps: %+v", seen, got.Gaps)
+			}
+		})
+	}
+}
+
 func TestS4ReadContextIgnoresUnrelatedUnsupportedTreeEntry(t *testing.T) {
 	content := "const value = 1;\n"
 	c, s, _ := sourceFixture(t, sourcePatch("main.js"), map[string]string{
