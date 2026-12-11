@@ -18,13 +18,10 @@ const remoteInjection = "@everyone [click](https://evil.test) <img src=x>\n```\n
 
 // The public CLI uses the real gh adapter and real subprocess model runners.
 func TestCouncilRemoteProcess(t *testing.T) {
-	if os.Getenv("REMOTE_HELPER") != "1" {
+	if len(os.Args) < 4 || os.Args[2] != "--" {
 		return
 	}
 	args := os.Args
-	if len(args) < 3 {
-		os.Exit(9)
-	}
 	mode := args[len(args)-1]
 	if mode == "gh" {
 		data, _ := io.ReadAll(os.Stdin)
@@ -64,14 +61,17 @@ func TestCouncilRemoteProcess(t *testing.T) {
 		}
 		os.Exit(0)
 	}
+	councilRestoreMockEnv(args[4])
+	provider := args[6]
 	var req struct {
 		Role      string
 		Candidate struct{ Base, Head, Diff, Spec, Evidence string }
 	}
-	b, _ := io.ReadAll(os.Stdin)
+	b := councilMockInput(provider, args[7:])
 	if json.Unmarshal(b, &req) != nil || req.Candidate.Base != remoteBase || req.Candidate.Head != remoteHead || req.Candidate.Diff != remotePatch || !strings.Contains(req.Candidate.Evidence, "Untrusted PR title") {
 		os.Exit(8)
 	}
+	councilMockModel(provider, req.Role, args[7:])
 	if req.Candidate.Spec != os.Getenv("REMOTE_SPEC") {
 		os.Exit(7)
 	}
@@ -89,20 +89,20 @@ func TestCouncilRemoteProcess(t *testing.T) {
 		if os.Getenv("REMOTE_INJECT") == "yes" {
 			summary = remoteInjection + strings.Repeat("x", 1000)
 		}
-		json.NewEncoder(os.Stdout).Encode(map[string]any{"verdict": verdict, "summary": summary, "blockers": blockers, "recommendations": []string{"Improve tests"}, "suggested_changes": []string{"Simplify branch"}})
+		councilProviderObject(provider, map[string]any{"verdict": verdict, "summary": summary, "blockers": blockers, "recommendations": []string{"Improve tests"}, "suggested_changes": []string{"Simplify branch"}})
 	} else if req.Role == "business" && os.Getenv("REMOTE_REQUIREMENT") == "yes" {
-		fmt.Print(`{"status":"complete","findings":[{"class":"requirement_failure","location":"a.txt:1","detail":"Missing required behavior","remediation":"Implement it"}]}`)
+		councilProviderReply(provider, `{"status":"complete","findings":[{"class":"requirement_failure","location":"a.txt:1","detail":"Missing required behavior","remediation":"Implement it"}]}`)
 	} else {
-		fmt.Print(`{"status":"complete","findings":[]}`)
+		councilProviderReply(provider, `{"status":"complete","findings":[]}`)
 	}
 	os.Exit(0)
 }
 
 func remoteFixture(t *testing.T) (string, string, string, string) {
 	t.Helper()
+	councilHome(t)
 	dir := t.TempDir()
 	exe, _ := os.Executable()
-	t.Setenv("REMOTE_HELPER", "1")
 	for key, name := range map[string]string{"REMOTE_CALLS": "calls", "REMOTE_POST": "post", "REMOTE_MODELS": "models", "REMOTE_DRIFT": "drift"} {
 		t.Setenv(key, filepath.Join(dir, name))
 	}
@@ -113,14 +113,16 @@ func remoteFixture(t *testing.T) (string, string, string, string) {
 	}
 	os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nexit 99\n"), 0700)
 	t.Setenv("PATH", dir)
-	commands := map[string][]string{}
-	for _, role := range []string{"security", "performance", "architecture", "business", "judge"} {
-		commands[role] = []string{exe, "-test.run=^TestCouncilRemoteProcess$", "--", "model"}
-	}
-	b, _ := json.Marshal(commands)
-	config := filepath.Join(dir, "runners.json")
-	os.WriteFile(config, b, 0600)
+	config := councilMockCLIs(t, dir, "TestCouncilRemoteProcess", "remote-council", "ok")
 	return config, filepath.Join(dir, "calls"), filepath.Join(dir, "post"), filepath.Join(dir, "models")
+}
+
+func TestCouncilRemoteRunsWithoutAdapter(t *testing.T) {
+	_, _, _, _ = remoteFixture(t)
+	out, err := runTrustCapture("council", "pr", remoteURL)
+	if err != nil || !strings.Contains(out, "council: partial\n") {
+		t.Fatalf("remote council without adapter: exit=%d out=%q err=%v", ExitCode(err), out, err)
+	}
 }
 
 func TestCouncilRemoteReview(t *testing.T) {
@@ -140,16 +142,16 @@ func TestCouncilRemoteReview(t *testing.T) {
 		{name: "fenced", body: "```markdown\n## Acceptance criteria\n- Return the requested value\n```", verdict: "partial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config, calls, post, models := remoteFixture(t)
-			t.Setenv("REMOTE_BODY", tc.body)
-			t.Setenv("REMOTE_SPEC", tc.spec)
+			_, calls, post, models := remoteFixture(t)
+			councilTestEnv(t, "REMOTE_BODY", tc.body)
+			councilTestEnv(t, "REMOTE_SPEC", tc.spec)
 			if tc.block {
-				t.Setenv("REMOTE_BLOCK", "yes")
+				councilTestEnv(t, "REMOTE_BLOCK", "yes")
 			}
 			if tc.requirement {
-				t.Setenv("REMOTE_REQUIREMENT", "yes")
+				councilTestEnv(t, "REMOTE_REQUIREMENT", "yes")
 			}
-			args := []string{"council", "pr", remoteURL, "--runners", config}
+			args := []string{"council", "pr", remoteURL}
 			if tc.name == "explicit-precedence" {
 				p := filepath.Join(t.TempDir(), "spec.md")
 				os.WriteFile(p, []byte(tc.spec), 0600)
@@ -213,26 +215,26 @@ func TestCouncilRemoteReview(t *testing.T) {
 }
 
 func TestCouncilRemoteRejectsBeforeNetwork(t *testing.T) {
-	for _, kind := range []string{"url", "missing-runners", "relative-runners", "unknown", "duplicate", "missing-value", "empty-spec", "directory-spec", "large-spec", "invalid-runners"} {
+	for _, kind := range []string{"url", "removed-runners", "unknown", "duplicate", "duplicate-spec", "missing-value", "empty-spec", "directory-spec", "large-spec", "missing-provider"} {
 		t.Run(kind, func(t *testing.T) {
-			config, calls, _, models := remoteFixture(t)
-			args := []string{"council", "pr", remoteURL, "--runners", config}
+			_, calls, _, models := remoteFixture(t)
+			args := []string{"council", "pr", remoteURL}
 			exit := 2
 			switch kind {
 			case "url":
 				args[2] = "https://evil.test/acme/widget/pull/7"
-			case "missing-runners":
-				args = args[:3]
-			case "relative-runners":
-				args[4] = "runners.json"
+			case "removed-runners":
+				args = append(args, "--runners", "/obsolete")
+			case "duplicate-spec":
+				args = append(args, "--spec", "one", "--spec", "two")
 			case "unknown":
 				args = append(args, "--cwd", ".")
 			case "duplicate":
 				args = append(args, "--comment", "--comment")
 			case "missing-value":
 				args = append(args, "--spec")
-			case "invalid-runners":
-				os.WriteFile(config, []byte(`{}`), 0600)
+			case "missing-provider":
+				t.Setenv("PATH", t.TempDir())
 				exit = 1
 			default:
 				p := t.TempDir()
@@ -264,7 +266,7 @@ func TestCouncilRemoteHelp(t *testing.T) {
 	_, calls, _, models := remoteFixture(t)
 	for _, args := range [][]string{{"--help"}, {"council", "--help"}, {"council", "pr", "--help"}} {
 		out, err := runTrustCapture(args...)
-		if err != nil || !strings.Contains(out, "council pr <github-pr-url>") || !strings.Contains(out, "--comment") {
+		if err != nil || !strings.Contains(out, "council pr <github-pr-url>") || !strings.Contains(out, "--comment") || strings.Contains(out, "--runners") {
 			t.Fatalf("help: %q %v", out, err)
 		}
 	}
@@ -278,23 +280,23 @@ func TestCouncilRemoteHelp(t *testing.T) {
 func TestCouncilRemotePublicationBoundary(t *testing.T) {
 	for _, kind := range []string{"changed", "changed-before-post", "changed-after-post", "injection", "ambiguous"} {
 		t.Run(kind, func(t *testing.T) {
-			config, calls, post, _ := remoteFixture(t)
+			_, calls, post, _ := remoteFixture(t)
 			if kind == "changed" {
-				t.Setenv("REMOTE_CHANGE", "yes")
+				councilTestEnv(t, "REMOTE_CHANGE", "yes")
 			}
 			if kind == "changed-before-post" {
-				t.Setenv("REMOTE_CHANGE_AT_POST", "yes")
+				councilTestEnv(t, "REMOTE_CHANGE_AT_POST", "yes")
 			}
 			if kind == "changed-after-post" {
-				t.Setenv("REMOTE_CHANGE_AFTER_POST", "yes")
+				councilTestEnv(t, "REMOTE_CHANGE_AFTER_POST", "yes")
 			}
 			if kind == "injection" {
-				t.Setenv("REMOTE_INJECT", "yes")
+				councilTestEnv(t, "REMOTE_INJECT", "yes")
 			}
 			if kind == "ambiguous" {
-				t.Setenv("REMOTE_FAIL_POST", "yes")
+				councilTestEnv(t, "REMOTE_FAIL_POST", "yes")
 			}
-			out, err := runTrustCapture("council", "pr", remoteURL, "--runners", config, "--comment")
+			out, err := runTrustCapture("council", "pr", remoteURL, "--comment")
 			c, _ := os.ReadFile(calls)
 			posts := strings.Count(string(c), `--method","POST`)
 			if kind == "changed" || kind == "changed-before-post" {

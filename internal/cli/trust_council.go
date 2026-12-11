@@ -19,11 +19,10 @@ import (
 	"github.com/lutian/dev-trust/internal/trust"
 )
 
-const councilUsage = "usage: dev-trust council <on|off|status|run> --cwd <project-root> [--runners <absolute-json>] [--spec <file>] [--feature <name>] [--base-ref <ref>] | dev-trust council pr <github-pr-url> --runners <absolute-json> [--spec FILE] [--comment]"
+const councilUsage = "usage: dev-trust council <on|off|status|run> --cwd <project-root> [--spec <file>] [--feature <name>] [--base-ref <ref>] | dev-trust council pr <github-pr-url> [--spec FILE] [--comment]"
 
 type councilState struct {
-	Enabled bool   `json:"enabled"`
-	Runners string `json:"runners"`
+	Enabled bool `json:"enabled"`
 }
 
 func councilStatePath(root string) (string, error) {
@@ -65,8 +64,20 @@ func loadCouncilState(root string) (councilState, error) {
 		return s, fmt.Errorf("council: malformed local settings")
 	}
 	canonical, _ := json.Marshal(s)
-	if !bytes.Equal(b, canonical) || (s.Enabled && s.Runners == "") || (s.Runners != "" && !filepath.IsAbs(s.Runners)) {
-		return s, fmt.Errorf("council: malformed local settings")
+	if !bytes.Equal(b, canonical) {
+		// Accept only the old canonical shape, without resolving or opening its
+		// obsolete runner path. The enabled gate survives the migration.
+		var legacy struct {
+			Enabled bool   `json:"enabled"`
+			Runners string `json:"runners"`
+		}
+		if json.Unmarshal(b, &legacy) != nil {
+			return s, fmt.Errorf("council: malformed local settings")
+		}
+		oldCanonical, _ := json.Marshal(legacy)
+		if !bytes.Equal(b, oldCanonical) || (legacy.Enabled && legacy.Runners == "") || (legacy.Runners != "" && !filepath.IsAbs(legacy.Runners)) {
+			return s, fmt.Errorf("council: malformed local settings")
+		}
 	}
 	return s, nil
 }
@@ -83,23 +94,12 @@ func saveCouncilState(root string, s councilState) error {
 	return writeHookFile(p, string(b), 0600)
 }
 
-func councilRunners(root, p string) (council.Runners, string, error) {
-	if !filepath.IsAbs(p) {
-		return council.Runners{}, "", fmt.Errorf("council: runners need an absolute path")
-	}
-	resolved, err := filepath.EvalSymlinks(p)
+func councilRunners() (council.Runners, error) {
+	runner, err := selectTrustEvalRunner("", os.Getenv("CURSOR_AGENT"), os.Getenv("CODEX_THREAD_ID"), trust.NewClaudeRunner())
 	if err != nil {
-		return council.Runners{}, "", err
+		return council.Runners{}, err
 	}
-	rel, err := filepath.Rel(root, resolved)
-	if err != nil {
-		return council.Runners{}, "", err
-	}
-	if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return council.Runners{}, "", fmt.Errorf("council: runner configuration must be outside the checkout")
-	}
-	r, err := council.LoadRunners(resolved)
-	return r, resolved, err
+	return council.NewRunners(trustEvalProvider(runner))
 }
 
 func runTrustCouncil(args []string, out io.Writer) error {
@@ -118,10 +118,6 @@ func runTrustCouncil(args []string, out io.Writer) error {
 		}
 		switch args[i] {
 		case "--cwd":
-		case "--runners":
-			if action != "on" && action != "run" {
-				return usageError(councilUsage, args)
-			}
 		case "--spec", "--feature", "--base-ref":
 			if action != "run" {
 				return usageError(councilUsage, args)
@@ -153,18 +149,10 @@ func runTrustCouncil(args []string, out io.Writer) error {
 	case "off":
 		s.Enabled = false
 	case "on":
-		_, p, e := councilRunners(root, values["--runners"])
-		if e != nil {
-			return e
-		}
-		s = councilState{true, p}
+		s.Enabled = true
 	case "run":
 		if values["--spec"] == "" || (values["--feature"] != "" && !trust.ValidFeatureName(values["--feature"])) {
 			return usageError(councilUsage, args)
-		}
-		p := values["--runners"]
-		if p == "" && s.Enabled {
-			p = s.Runners
 		}
 		ref := values["--base-ref"]
 		if ref == "" {
@@ -174,7 +162,7 @@ func runTrustCouncil(args []string, out io.Writer) error {
 		if feature := values["--feature"]; feature != "" {
 			context = "Untrusted review context: feature = " + feature
 		}
-		return executeCouncil(root, p, values["--spec"], ref, context, out, nil)
+		return executeCouncil(root, values["--spec"], ref, context, out, nil)
 	default:
 		return usageError(councilUsage, args)
 	}
@@ -256,12 +244,12 @@ func councilSnapshot(root, spec, ref string) (council.Candidate, error) {
 	return c, nil
 }
 
-func executeCouncil(root, p, spec, ref, evidence string, out io.Writer, validate func() error) error {
+func executeCouncil(root, spec, ref, evidence string, out io.Writer, validate func() error) error {
 	before, err := councilSnapshot(root, spec, ref)
 	if err != nil {
 		return err
 	}
-	runners, _, err := councilRunners(root, p)
+	runners, err := councilRunners()
 	if err != nil {
 		return err
 	}
@@ -399,7 +387,7 @@ func gateTrustCouncil(root, base string, opts trustEvidenceOptions, evidence str
 		return err
 	}
 	summary += string(b)
-	return executeCouncil(root, s.Runners, opts.spec, ref, summary, out, func() error {
+	return executeCouncil(root, opts.spec, ref, summary, out, func() error {
 		now, e := councilPRIdentity(root, base)
 		if e != nil {
 			return e

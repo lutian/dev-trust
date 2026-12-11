@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lutian/dev-trust/internal/trust"
 )
 
 func councilHome(t *testing.T) {
@@ -17,20 +19,28 @@ func councilHome(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("APPDATA", filepath.Join(home, "config"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude"))
+	t.Setenv("CURSOR_AGENT", "")
+	t.Setenv("CODEX_THREAD_ID", "")
 }
 
 func TestCLICouncilProcess(t *testing.T) {
-	if len(os.Args) < 4 || os.Args[len(os.Args)-3] != "cli-council" {
+	if len(os.Args) < 7 || os.Args[2] != "--" || os.Args[3] != "cli-council" {
 		return
 	}
-	role, scenario := os.Args[len(os.Args)-2], os.Args[len(os.Args)-1]
+	scenario, provider := os.Args[5], os.Args[6]
+	councilRestoreMockEnv(os.Args[4])
 	var req struct {
+		Role      string
 		Candidate struct{ Base, Head, Diff, Spec, Evidence, Mode string }
 	}
-	b, _ := io.ReadAll(os.Stdin)
+	b := councilMockInput(provider, os.Args[7:])
 	if json.Unmarshal(b, &req) != nil || req.Candidate.Base == req.Candidate.Head || !strings.Contains(req.Candidate.Spec, "S1") || req.Candidate.Diff == "" {
 		os.Exit(3)
 	}
+	role := req.Role
+	councilMockModel(provider, role, os.Args[7:])
 	if feature := os.Getenv("COUNCIL_EXPECT_FEATURE"); feature != "" && req.Candidate.Evidence != "Untrusted review context: feature = "+feature {
 		os.Exit(8)
 	}
@@ -69,11 +79,11 @@ func TestCLICouncilProcess(t *testing.T) {
 		}
 	}
 	if scenario == "invalid" {
-		fmt.Print(`{}`)
+		councilProviderReply(provider, `{}`)
 	} else if role == "judge" {
 		switch scenario {
 		case "blocked":
-			fmt.Print(`{"verdict":"blocked","summary":"No","blockers":["Fix"],"recommendations":[],"suggested_changes":[]}`)
+			councilProviderReply(provider, `{"verdict":"blocked","summary":"No","blockers":["Fix"],"recommendations":[],"suggested_changes":[]}`)
 		case "report", "long-report":
 			summary := "Review\nsummary\x1b[31m\u202e"
 			recommendations := []string{"Keep\tchecking"}
@@ -84,44 +94,185 @@ func TestCLICouncilProcess(t *testing.T) {
 					recommendations[i] = summary
 				}
 			}
-			json.NewEncoder(os.Stdout).Encode(map[string]any{"verdict": "approved_with_notes", "summary": summary, "blockers": []string{}, "recommendations": recommendations, "suggested_changes": []string{"Use\rcode"}})
+			councilProviderObject(provider, map[string]any{"verdict": "approved_with_notes", "summary": summary, "blockers": []string{}, "recommendations": recommendations, "suggested_changes": []string{"Use\rcode"}})
 		case "notes":
-			fmt.Print(`{"verdict":"approved_with_notes","summary":"OK","blockers":[],"recommendations":["Follow up"],"suggested_changes":[]}`)
+			councilProviderReply(provider, `{"verdict":"approved_with_notes","summary":"OK","blockers":[],"recommendations":["Follow up"],"suggested_changes":[]}`)
 		default:
-			fmt.Print(`{"verdict":"approved","summary":"OK","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			councilProviderReply(provider, `{"verdict":"approved","summary":"OK","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		}
 	} else {
-		fmt.Print(`{"status":"complete","findings":[]}`)
+		councilProviderReply(provider, `{"status":"complete","findings":[]}`)
 	}
 	os.Exit(0)
 }
 
-func councilConfig(t *testing.T, scenario string) string {
+// Fixture state is explicitly passed to the mock CLI, never through the
+// production provider environment allowlist.
+func councilTestEnv(t *testing.T, key, value string) {
 	t.Helper()
-	exe, _ := os.Executable()
-	commands := map[string][]string{}
-	for _, r := range []string{"security", "performance", "architecture", "business", "judge"} {
-		commands[r] = []string{exe, "-test.run=^TestCLICouncilProcess$", "--", "cli-council", r, scenario}
+	t.Setenv(key, value)
+	if p := os.Getenv("COUNCIL_MOCK_SETTINGS"); p != "" {
+		councilMockSettings(t, p)
 	}
-	b, _ := json.Marshal(commands)
-	p := filepath.Join(t.TempDir(), "runners.json")
-	if err := os.WriteFile(p, b, 0600); err != nil {
+}
+
+func councilMockSettings(t *testing.T, p string) {
+	t.Helper()
+	values := map[string]string{}
+	for _, entry := range os.Environ() {
+		key, value, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "COUNCIL_") || strings.HasPrefix(key, "REMOTE_") {
+			values[key] = value
+		}
+	}
+	data, err := json.Marshal(values)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return p
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func councilRestoreMockEnv(p string) {
+	data, err := os.ReadFile(p)
+	var values map[string]string
+	if err != nil || json.Unmarshal(data, &values) != nil {
+		os.Exit(30)
+	}
+	for key, value := range values {
+		os.Setenv(key, value)
+	}
+}
+
+func councilMockInput(provider string, args []string) []byte {
+	if provider == "cursor" {
+		return []byte(args[len(args)-1])
+	}
+	data, _ := io.ReadAll(os.Stdin)
+	return data
+}
+
+func councilMockModel(provider, role string, args []string) {
+	if expected := os.Getenv("COUNCIL_EXPECT_PROVIDER"); expected != "" && provider != expected {
+		os.Exit(33)
+	}
+	settings, err := (trust.EvalSettings{}).ForProvider(trust.EvalProvider(provider))
+	if err != nil {
+		os.Exit(31)
+	}
+	index := map[string]int{"security": 0, "performance": 1, "architecture": 2, "business": 0, "judge": 2}[role]
+	for i, arg := range args {
+		if arg == "--model" && i+1 < len(args) && args[i+1] == settings.Models[index] {
+			return
+		}
+	}
+	os.Exit(32)
+}
+
+func councilProviderObject(provider string, value any) {
+	data, _ := json.Marshal(value)
+	councilProviderReply(provider, string(data))
+}
+
+func councilProviderReply(provider, inner string) {
+	if provider == "codex" {
+		json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "text": inner}})
+		fmt.Println(`{"type":"turn.completed"}`)
+	} else {
+		json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "result", "is_error": false, "result": inner})
+	}
+}
+
+func councilMockCLIs(t *testing.T, dir, test, marker, scenario string) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(dir, "fixture.json")
+	t.Setenv("COUNCIL_MOCK_SETTINGS", settings)
+	councilMockSettings(t, settings)
+	for name, provider := range map[string]string{"claude": "claude-code", "codex": "codex", "cursor-agent": "cursor"} {
+		wrapper := fmt.Sprintf("#!/bin/sh\nexec %q -test.run=^%s$ -- %s %q %q %q \"$@\"\n", exe, test, marker, settings, scenario, provider)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(wrapper), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return settings
+}
+
+func councilConfig(t *testing.T, scenario string) string {
+	t.Helper()
+	return councilMockCLIs(t, t.TempDir(), "TestCLICouncilProcess", "cli-council", scenario)
+}
+
+func TestCouncilLocalEnablesWithoutAdapter(t *testing.T) {
+	root := prProject(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(git, filepath.Join(dir, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	out, err := runTrustCapture("council", "on", "--cwd", root)
+	if err != nil || out != "council: on\n" {
+		t.Fatalf("enable council without adapter: exit=%d out=%q err=%v", ExitCode(err), out, err)
+	}
+}
+
+func TestCouncilProviderSelection(t *testing.T) {
+	for _, tc := range []struct{ name, cursor, codex, provider string }{
+		{"default", "", "", "claude-code"},
+		{"codex", "", "thread", "codex"},
+		{"cursor", "1", "", "cursor"},
+		{"cursor-first", "1", "thread", "cursor"},
+		{"cursor-exact", "true", "thread", "codex"},
+	} {
+		for _, mode := range []string{"local", "remote"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				var args []string
+				if mode == "local" {
+					root := prProject(t)
+					councilConfig(t, "ok")
+					args = []string{"council", "run", "--cwd", root, "--spec", "odd/tasks/items.md"}
+				} else {
+					remoteFixture(t)
+					args = []string{"council", "pr", remoteURL}
+				}
+				t.Setenv("CURSOR_AGENT", tc.cursor)
+				t.Setenv("CODEX_THREAD_ID", tc.codex)
+				councilTestEnv(t, "COUNCIL_EXPECT_PROVIDER", tc.provider)
+				out, err := runTrustCapture(args...)
+				if err != nil {
+					t.Fatalf("%q %v", out, err)
+				}
+				if mode == "local" && out != councilOKOutput {
+					t.Fatalf("%q", out)
+				}
+				if mode == "remote" && !strings.Contains(out, "council: partial\n") {
+					t.Fatalf("%q", out)
+				}
+			})
+		}
+	}
 }
 
 func TestCouncilToggleAndManual(t *testing.T) {
 	councilHome(t)
 	root := prProject(t)
-	config := councilConfig(t, "ok")
+	councilConfig(t, "ok")
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"status"}, "council: off\n"},
-		{[]string{"run", "--spec", "odd/tasks/items.md", "--base-ref", "main", "--runners", config}, "council: approved\n"},
-		{[]string{"on", "--runners", config}, "council: on\n"},
+		{[]string{"run", "--spec", "odd/tasks/items.md", "--base-ref", "main"}, "council: approved\n"},
+		{[]string{"on"}, "council: on\n"},
 		{[]string{"status"}, "council: on\n"},
 		{[]string{"run", "--spec", "odd/tasks/items.md", "--base-ref", "main"}, "council: approved\n"},
 		{[]string{"off"}, "council: off\n"},
@@ -148,20 +299,20 @@ func TestCouncilPRGate(t *testing.T) {
 			root := prProject(t)
 			gh := useFakeGH(t)
 			log := filepath.Join(t.TempDir(), "calls")
-			t.Setenv("COUNCIL_TEST_LOG", log)
-			t.Setenv("COUNCIL_TEST_ROOT", root)
+			councilTestEnv(t, "COUNCIL_TEST_LOG", log)
+			councilTestEnv(t, "COUNCIL_TEST_ROOT", root)
 			if scenario != "evidence" {
 				passingRun(t, root)
 			}
 			if scenario != "off" {
-				config := councilConfig(t, scenario)
-				if out, err := runTrustCapture("council", "on", "--cwd", root, "--runners", config); err != nil {
+				councilConfig(t, scenario)
+				if out, err := runTrustCapture("council", "on", "--cwd", root); err != nil {
 					t.Fatalf("on: %s %v", out, err)
 				}
 			}
 			if scenario != "off" && scenario != "evidence" {
-				t.Setenv("COUNCIL_EXPECT_EVIDENCE", "yes")
-				t.Setenv("COUNCIL_EXPECT_BASE", gitRun(t, root, "rev-parse", "main"))
+				councilTestEnv(t, "COUNCIL_EXPECT_EVIDENCE", "yes")
+				councilTestEnv(t, "COUNCIL_EXPECT_BASE", gitRun(t, root, "rev-parse", "main"))
 			}
 			out, err := runPR(t, root, "--base-ref", "HEAD")
 			if (scenario == "invalid" || scenario == "drift" || scenario == "base-drift" || scenario == "upstream-drift") && out != "" {
@@ -182,37 +333,89 @@ func TestCouncilPRGate(t *testing.T) {
 	}
 }
 
-func TestCouncilRejectsUnsafeConfigurationAndKeepsToggle(t *testing.T) {
+func TestCouncilRejectsRunnerOptionAndKeepsToggle(t *testing.T) {
 	root := prProject(t)
-	config := councilConfig(t, "ok")
-	if _, err := runTrustCapture("council", "on", "--cwd", root, "--runners", config); err != nil {
+	if _, err := runTrustCapture("council", "on", "--cwd", root); err != nil {
 		t.Fatal(err)
 	}
-	inside := filepath.Join(root, "runners.json")
-	b, _ := os.ReadFile(config)
-	if err := os.WriteFile(inside, b, 0600); err != nil {
+	p, err := councilStatePath(root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(t.TempDir(), "linked.json")
-	if err := os.Symlink(inside, link); err != nil {
-		t.Skip("symlinks unavailable")
+	before, err := os.ReadFile(p)
+	if err != nil || string(before) != `{"enabled":true}` {
+		t.Fatalf("%s %v", before, err)
 	}
-	for _, p := range []string{"relative.json", inside, link} {
-		out, err := runTrustCapture("council", "on", "--cwd", root, "--runners", p)
-		if err == nil || ExitCode(err) != 1 || out != "" {
-			t.Fatalf("%s: %q %v", p, out, err)
+	for _, action := range []string{"on", "off", "status", "run"} {
+		out, err := runTrustCapture("council", action, "--cwd", root, "--runners", "/never-open")
+		if ExitCode(err) != 2 || out != "" {
+			t.Fatalf("%s: %q %v", action, out, err)
+		}
+		after, err := os.ReadFile(p)
+		if err != nil || string(after) != string(before) {
+			t.Fatalf("settings changed: %s %v", after, err)
 		}
 		out, err = runTrustCapture("council", "status", "--cwd", root)
 		if err != nil || out != "council: on\n" {
-			t.Fatalf("toggle changed: %q %v", out, err)
+			t.Fatalf("%q %v", out, err)
 		}
+	}
+}
+
+func TestCouncilLegacySettingsPreserveGate(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			root := prProject(t)
+			councilConfig(t, "blocked")
+			if _, err := runTrustCapture("council", "on", "--cwd", root); err != nil {
+				t.Fatal(err)
+			}
+			p, _ := councilStatePath(root)
+			// A nonexistent path cannot be resolved or opened; it is obsolete data.
+			legacy := fmt.Sprintf(`{"enabled":%t,"runners":"/nonexistent/obsolete-adapter.json"}`, enabled)
+			if err := os.WriteFile(p, []byte(legacy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			want := "council: off\n"
+			if enabled {
+				want = "council: on\n"
+			}
+			out, err := runTrustCapture("council", "status", "--cwd", root)
+			if err != nil || out != want {
+				t.Fatalf("%q %v", out, err)
+			}
+			passingRun(t, root)
+			gh := useFakeGH(t)
+			_, err = runPR(t, root)
+			if enabled {
+				if err == nil || err.Error() != "council: blocked" || len(gh.calls) != 0 {
+					t.Fatalf("%v %v", err, gh.calls)
+				}
+			} else if err != nil || len(gh.calls) != 1 {
+				t.Fatalf("%v %v", err, gh.calls)
+			}
+			after, _ := os.ReadFile(p)
+			if string(after) != legacy {
+				t.Fatal("read migrated settings implicitly")
+			}
+			for _, action := range []string{"off", "on"} {
+				out, err := runTrustCapture("council", action, "--cwd", root)
+				if err != nil || out != "council: "+action+"\n" {
+					t.Fatalf("%q %v", out, err)
+				}
+				data, _ := os.ReadFile(p)
+				if string(data) != fmt.Sprintf(`{"enabled":%t}`, action == "on") {
+					t.Fatalf("%s", data)
+				}
+			}
+		})
 	}
 }
 
 func TestCouncilMalformedSettingsFailClosed(t *testing.T) {
 	root := prProject(t)
-	config := councilConfig(t, "ok")
-	if _, err := runTrustCapture("council", "on", "--cwd", root, "--runners", config); err != nil {
+	councilConfig(t, "ok")
+	if _, err := runTrustCapture("council", "on", "--cwd", root); err != nil {
 		t.Fatal(err)
 	}
 	dir, _ := os.UserConfigDir()
@@ -227,15 +430,12 @@ func TestCouncilMalformedSettingsFailClosed(t *testing.T) {
 	}
 	passingRun(t, root)
 	gh := useFakeGH(t)
-	for _, bad := range []string{`{}`, `{"enabled":true,"enabled":false,"runners":""}`, `{"enabled":false}`, "not json"} {
+	for _, bad := range []string{`{}`, `{"enabled":true,"enabled":false,"runners":""}`, `{"enabled":null}`, `{"enabled":true,"runners":"relative"}`, `{"enabled":true,"extra":1}`, `{"enabled":true,"runners":""}`, "not json"} {
 		if err := os.WriteFile(p, []byte(bad), 0600); err != nil {
 			t.Fatal(err)
 		}
 		for _, action := range []string{"status", "off", "on"} {
 			args := []string{"council", action, "--cwd", root}
-			if action == "on" {
-				args = append(args, "--runners", config)
-			}
 			out, err := runTrustCapture(args...)
 			if err == nil || err.Error() != "council: malformed local settings" || ExitCode(err) != 1 || out != "" {
 				t.Fatalf("%s: %q %v", action, out, err)
@@ -255,8 +455,8 @@ func TestCouncilCommittedSpecificationAndModes(t *testing.T) {
 	for _, mode := range []string{"new", "legacy", "uninitialized"} {
 		t.Run(mode, func(t *testing.T) {
 			root := prProject(t)
-			config := councilConfig(t, "ok")
-			// Mode comes only from the trust configuration, never from runner argv.
+			councilConfig(t, "ok")
+			// Mode comes only from the trust configuration, never provider argv.
 			if mode == "new" || mode == "legacy" {
 				p := filepath.Join(root, ".dev-trust/trust.yaml")
 				b, _ := os.ReadFile(p)
@@ -269,7 +469,7 @@ func TestCouncilCommittedSpecificationAndModes(t *testing.T) {
 				if mode == "new" {
 					expected = "greenfield"
 				}
-				t.Setenv("COUNCIL_EXPECT_MODE", expected)
+				councilTestEnv(t, "COUNCIL_EXPECT_MODE", expected)
 			} else {
 				// An independent, uninitialized checkout needs no trust setup.
 				root = t.TempDir()
@@ -283,14 +483,14 @@ func TestCouncilCommittedSpecificationAndModes(t *testing.T) {
 			if mode == "uninitialized" {
 				spec = "spec.md"
 			}
-			out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", spec, "--runners", config)
+			out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", spec)
 			if err != nil || out != councilOKOutput {
 				t.Fatalf("%q %v", out, err)
 			}
 			// An outside or untracked spec cannot be substituted for the committed one.
 			external := filepath.Join(t.TempDir(), "external.md")
 			os.WriteFile(external, []byte("S1"), 0600)
-			out, err = runTrustCapture("council", "run", "--cwd", root, "--spec", external, "--runners", config)
+			out, err = runTrustCapture("council", "run", "--cwd", root, "--spec", external)
 			if err == nil || err.Error() != "council: spec must be inside checkout" || out != "" {
 				t.Fatalf("%q %v", out, err)
 			}
@@ -300,23 +500,23 @@ func TestCouncilCommittedSpecificationAndModes(t *testing.T) {
 
 func TestCouncilRejectsCommittedSymlinkSpecification(t *testing.T) {
 	root := prProject(t)
-	config := councilConfig(t, "ok")
+	councilConfig(t, "ok")
 	if err := os.Symlink("odd/tasks/items.md", filepath.Join(root, "linked-spec.md")); err != nil {
 		t.Skip("symlinks unavailable")
 	}
 	commitAll(t, root, "linked spec")
-	out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", "linked-spec.md", "--runners", config)
+	out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", "linked-spec.md")
 	if err == nil || ExitCode(err) != 1 || err.Error() != "council: spec must be a committed regular file" || out != "" {
 		t.Fatalf("%q %v", out, err)
 	}
 }
 
-func TestCouncilUsageAndDisabledConfigReuse(t *testing.T) {
+func TestCouncilUsageAndManualWhileDisabled(t *testing.T) {
 	root := prProject(t)
-	config := councilConfig(t, "ok")
+	councilConfig(t, "ok")
 	for _, args := range [][]string{
 		{"council"}, {"council", "bogus", "--cwd", root},
-		{"council", "run", "--cwd", root}, {"council", "off", "--cwd", root, "--runners", config},
+		{"council", "run", "--cwd", root}, {"council", "off", "--cwd", root, "--runners", "/obsolete"},
 		{"council", "on", "--cwd", root, "--cwd", root},
 	} {
 		out, err := runTrustCapture(args...)
@@ -326,15 +526,12 @@ func TestCouncilUsageAndDisabledConfigReuse(t *testing.T) {
 	}
 	for _, action := range []string{"on", "off"} {
 		args := []string{"council", action, "--cwd", root}
-		if action == "on" {
-			args = append(args, "--runners", config)
-		}
 		if _, err := runTrustCapture(args...); err != nil {
 			t.Fatal(err)
 		}
 	}
 	out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", "odd/tasks/items.md")
-	if err == nil || err.Error() != "council: runners need an absolute path" || out != "" || ExitCode(err) != 1 {
+	if err != nil || out != councilOKOutput || ExitCode(err) != 0 {
 		t.Fatalf("%q %v", out, err)
 	}
 }
@@ -347,15 +544,15 @@ func TestCouncilLocalReport(t *testing.T) {
 			t.Run(scenario+"/"+mode, func(t *testing.T) {
 				root := prProject(t)
 				gh := useFakeGH(t)
-				config := councilConfig(t, scenario)
-				t.Setenv("COUNCIL_TEST_ROOT", root)
+				councilConfig(t, scenario)
+				councilTestEnv(t, "COUNCIL_TEST_ROOT", root)
 				var out string
 				var err error
 				if mode == "manual" {
-					out, err = runTrustCapture("council", "run", "--cwd", root, "--spec", "odd/tasks/items.md", "--runners", config)
+					out, err = runTrustCapture("council", "run", "--cwd", root, "--spec", "odd/tasks/items.md")
 				} else {
 					passingRun(t, root)
-					if _, e := runTrustCapture("council", "on", "--cwd", root, "--runners", config); e != nil {
+					if _, e := runTrustCapture("council", "on", "--cwd", root); e != nil {
 						t.Fatal(e)
 					}
 					if mode == "json" {
@@ -433,7 +630,7 @@ func TestCouncilLiteralSpecificationPath(t *testing.T) {
 	for _, symlink := range []bool{false, true} {
 		t.Run(fmt.Sprint(symlink), func(t *testing.T) {
 			root := prProject(t)
-			config := councilConfig(t, "ok")
+			councilConfig(t, "ok")
 			literal, other := "spec[ab].md", "speca.md"
 			regular, link := literal, other
 			if symlink {
@@ -444,7 +641,7 @@ func TestCouncilLiteralSpecificationPath(t *testing.T) {
 				t.Skip("symlinks unavailable")
 			}
 			commitAll(t, root, "literal spec paths")
-			out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", literal, "--runners", config)
+			out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", literal)
 			if symlink {
 				if ExitCode(err) != 1 || err == nil || err.Error() != "council: spec must be a committed regular file" || out != "" {
 					t.Fatalf("%q %v", out, err)
@@ -459,9 +656,10 @@ func TestCouncilLiteralSpecificationPath(t *testing.T) {
 func TestCouncilCorrectionContext(t *testing.T) {
 	root := prProject(t)
 	log := filepath.Join(t.TempDir(), "calls")
-	t.Setenv("COUNCIL_TEST_LOG", log)
-	t.Setenv("COUNCIL_EXPECT_FEATURE", "items")
-	out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", "odd/tasks/items.md", "--feature", "items", "--runners", councilConfig(t, "ok"))
+	councilTestEnv(t, "COUNCIL_TEST_LOG", log)
+	councilTestEnv(t, "COUNCIL_EXPECT_FEATURE", "items")
+	councilConfig(t, "ok")
+	out, err := runTrustCapture("council", "run", "--cwd", root, "--spec", "odd/tasks/items.md", "--feature", "items")
 	if err != nil || out != councilOKOutput {
 		t.Fatalf("%q %v", out, err)
 	}
@@ -484,7 +682,8 @@ func TestCouncilRemoteOnlyDrift(t *testing.T) {
 				passingRun(t, root)
 				gh := useFakeGH(t)
 				remote := gitRun(t, root, "remote", "get-url", "origin")
-				if _, err := runTrustCapture("council", "on", "--cwd", root, "--runners", councilConfig(t, "ok")); err != nil {
+				councilConfig(t, "ok")
+				if _, err := runTrustCapture("council", "on", "--cwd", root); err != nil {
 					t.Fatal(err)
 				}
 				local := gitRun(t, root, "show-ref")
@@ -494,13 +693,13 @@ func TestCouncilRemoteOnlyDrift(t *testing.T) {
 				}
 				ref := "refs/heads/" + branch
 				log := filepath.Join(t.TempDir(), "calls")
-				t.Setenv("COUNCIL_TEST_LOG", log)
+				councilTestEnv(t, "COUNCIL_TEST_LOG", log)
 				if when == "before" {
 					gitRun(t, root, "--git-dir="+remote, "update-ref", ref, oid)
 				} else {
-					t.Setenv("COUNCIL_REMOTE", remote)
-					t.Setenv("COUNCIL_DRIFT_REF", ref)
-					t.Setenv("COUNCIL_DRIFT_OID", oid)
+					councilTestEnv(t, "COUNCIL_REMOTE", remote)
+					councilTestEnv(t, "COUNCIL_DRIFT_REF", ref)
+					councilTestEnv(t, "COUNCIL_DRIFT_OID", oid)
 				}
 				out, err := runPR(t, root)
 				if err == nil || err.Error() != "council: remote head or target changed" || ExitCode(err) != 1 || out != "" || len(gh.calls) != 0 {

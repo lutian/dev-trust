@@ -50,10 +50,10 @@ USAGE
   dev-trust pr --cwd <project-root> --feature <name> --spec <spec-file>
               --risk <summary> [--base <branch>] [--title <title>]
               [--base-ref <ref>] [--json]
-  dev-trust council pr <github-pr-url> --runners <absolute-json> [--spec FILE] [--comment]
+  dev-trust council pr <github-pr-url> [--spec FILE] [--comment]
   dev-trust council run --cwd <project-root> --spec <file> [--feature <name>]
-                    [--base-ref <ref>] [--runners <absolute-json>]
-  dev-trust council on --cwd <project-root> --runners <absolute-json>
+                    [--base-ref <ref>]
+  dev-trust council on --cwd <project-root>
   dev-trust council <off|status> --cwd <project-root>
   dev-trust prune --cwd <project-root> --feature <name> [--base <branch>]
   dev-trust eval --cwd <project-root> --skill <skill-folder> --task <task-file>
@@ -113,10 +113,11 @@ COMMANDS
             pull request check decides it. A copy of an earlier version of a
             skill dev-trust ships is a skill-outdated notice
   council   Defensive review: pr <github-pr-url> needs no clone or --cwd;
-            explicit --runners required, --spec overrides description criteria,
+            uses the current eval provider (Cursor, then Codex, else Claude Code)
+            and its built-in model trio. --spec overrides description criteria,
             otherwise partial (no business validation). --comment explicitly
             posts an informational report, never a formal review. Local run and
-            on/off gates remain separate. See README for runner/data policy.
+            on/off gates remain separate. See README for provider/data policy.
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell

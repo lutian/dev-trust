@@ -12,14 +12,16 @@ import (
 	"testing"
 
 	"github.com/lutian/dev-trust/internal/council"
+	"github.com/lutian/dev-trust/internal/trust"
 )
 
 // Only this deterministic fixture is executed; it never invokes a provider.
 func TestPartialProcess(t *testing.T) {
-	if len(os.Args) < 5 || os.Args[len(os.Args)-4] != "partial-process" {
+	args := fixtureArgs()
+	if len(args) < 2 {
 		return
 	}
-	role, scenario, log := os.Args[len(os.Args)-3], os.Args[len(os.Args)-2], os.Args[len(os.Args)-1]
+	scenario, log := args[0], args[1]
 	data, err := io.ReadAll(os.Stdin)
 	var input struct {
 		Role, Instructions string
@@ -29,9 +31,10 @@ func TestPartialProcess(t *testing.T) {
 	cwd, cwdErr := os.Getwd()
 	entries, dirErr := os.ReadDir(cwd)
 	want := council.Candidate{Mode: "legacy", Base: "base", Head: "head", Diff: "candidate patch", Evidence: "test evidence"}
-	if err != nil || cwdErr != nil || dirErr != nil || len(entries) != 0 || json.Unmarshal(data, &input) != nil || input.Role != role || input.Candidate != want {
+	if err != nil || cwdErr != nil || dirErr != nil || len(entries) != 0 || json.Unmarshal(data, &input) != nil || input.Candidate != want {
 		os.Exit(2)
 	}
+	role := input.Role
 	f, err := os.OpenFile(log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		os.Exit(2)
@@ -55,17 +58,17 @@ func TestPartialProcess(t *testing.T) {
 		}
 		switch scenario {
 		case "blocked":
-			fmt.Print(`{"verdict":"blocked","summary":"Technical blocker","blockers":["Concrete regression"],"recommendations":[],"suggested_changes":["Fix regression"]}`)
+			fixtureOutput(`{"verdict":"blocked","summary":"Technical blocker","blockers":["Concrete regression"],"recommendations":[],"suggested_changes":["Fix regression"]}`)
 		case "notes":
-			fmt.Print(`{"verdict":"approved_with_notes","summary":"Technical findings","blockers":[],"recommendations":["Measure load"],"suggested_changes":[]}`)
+			fixtureOutput(`{"verdict":"approved_with_notes","summary":"Technical findings","blockers":[],"recommendations":["Measure load"],"suggested_changes":[]}`)
 		case "wire-partial":
-			fmt.Print(`{"verdict":"partial","summary":"Partial","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"verdict":"partial","summary":"Partial","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		case "inconsistent":
-			fmt.Print(`{"verdict":"approved","summary":"Wrong","blockers":["Regression"],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"verdict":"approved","summary":"Wrong","blockers":["Regression"],"recommendations":[],"suggested_changes":[]}`)
 		case "duplicate":
-			fmt.Print(`{"verdict":"blocked","verdict":"approved","summary":"Wrong","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"verdict":"blocked","verdict":"approved","summary":"Wrong","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		default:
-			fmt.Print(`{"verdict":"approved","summary":"All checks passed.","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"verdict":"approved","summary":"All checks passed.","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		}
 	} else {
 		if role == "business" || len(input.Reviews) != 0 {
@@ -80,45 +83,25 @@ func TestPartialProcess(t *testing.T) {
 				fmt.Fprint(os.Stderr, "PRIVATE_PROVIDER_DIAGNOSTIC")
 				os.Exit(7)
 			case "large-output":
-				fmt.Print(strings.Repeat("x", (64<<10)+1))
+				fixtureOutput(strings.Repeat("x", (64<<10)+1))
 				os.Exit(0)
 			case "malformed":
-				fmt.Print(`{"status":"complete"}`)
+				fixtureOutput(`{"status":"complete"}`)
 				os.Exit(0)
 			case "incomplete":
-				fmt.Print(`{"status":"incomplete","findings":[],"limitations":"Missing technical context"}`)
+				fixtureOutput(`{"status":"incomplete","findings":[],"limitations":"Missing technical context"}`)
 				os.Exit(0)
 			}
 		}
-		fmt.Print(`{"status":"complete","findings":[]}`)
+		fixtureOutput(`{"status":"complete","findings":[]}`)
 	}
 	os.Exit(0)
 }
 
 func partialRunners(t *testing.T, scenario string) (council.Runners, string) {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	log := filepath.Join(dir, "calls")
-	commands := map[string][]string{}
-	for _, role := range []string{"security", "performance", "architecture", "business", "judge"} {
-		commands[role] = []string{exe, "-test.run=^TestPartialProcess$", "--", "partial-process", role, scenario, log}
-	}
-	data, err := json.Marshal(commands)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := filepath.Join(dir, "runners.json")
-	if err := os.WriteFile(config, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	runners, err := council.LoadRunners(config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	log := filepath.Join(t.TempDir(), "calls")
+	runners := fixtureRunners(t, trust.ProviderClaudeCode, "TestPartialProcess", scenario, log)
 	return runners, log
 }
 

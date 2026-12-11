@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -14,7 +13,7 @@ import (
 	"github.com/lutian/dev-trust/internal/githubpr"
 )
 
-const councilRemoteUsage = "usage: dev-trust council pr <github-pr-url> --runners <absolute-json> [--spec FILE] [--comment]"
+const councilRemoteUsage = "usage: dev-trust council pr <github-pr-url> [--spec FILE] [--comment]"
 
 // Dispatch independently of checkout discovery, trust settings and local gates.
 func runTrustCouncilRemote(args []string, out io.Writer) error {
@@ -39,7 +38,7 @@ func runTrustCouncilRemote(args []string, out io.Writer) error {
 				return invalid()
 			}
 			comment = true
-		case "--runners", "--spec":
+		case "--spec":
 			key := args[i]
 			if values[key] != "" || i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "--") {
 				return invalid()
@@ -50,11 +49,7 @@ func runTrustCouncilRemote(args []string, out io.Writer) error {
 			return invalid()
 		}
 	}
-	if !filepath.IsAbs(values["--runners"]) {
-		return invalid()
-	}
-	// Only the operator-selected file can define executable commands, never PR data.
-	runners, err := council.LoadRunners(values["--runners"])
+	runners, err := councilRunners()
 	if err != nil {
 		return err
 	}

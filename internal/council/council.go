@@ -8,11 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"time"
 	"unicode"
 )
 
@@ -66,53 +62,9 @@ type request struct {
 	Reviews      []Review  `json:"reviews,omitempty"`
 }
 
-// Runners contains only commands explicitly loaded from operator configuration.
-type Runners struct{ commands map[string][]string }
-
-func LoadRunners(path string) (Runners, error) {
-	if !filepath.IsAbs(path) {
-		return Runners{}, errors.New("runner configuration needs an absolute path")
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return Runners{}, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > maxResponse {
-		return Runners{}, errors.New("runner configuration must be a small regular file")
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return Runners{}, err
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxResponse+1))
-	if err != nil {
-		return Runners{}, err
-	}
-	if len(data) > maxResponse {
-		return Runners{}, errors.New("runner configuration exceeds 64 KiB")
-	}
-	var commands map[string][]string
-	if err := decode(data, &commands); err != nil {
-		return Runners{}, fmt.Errorf("runner configuration: %w", err)
-	}
-	if len(commands) != len(roles) {
-		return Runners{}, errors.New("runner configuration must contain exactly security, performance, architecture, business and judge")
-	}
-	for _, role := range roles {
-		argv := commands[role]
-		if len(argv) == 0 || !filepath.IsAbs(argv[0]) {
-			return Runners{}, fmt.Errorf("%s runner needs an absolute executable path", role)
-		}
-		if _, err := exec.LookPath(argv[0]); err != nil {
-			return Runners{}, fmt.Errorf("%s runner: %w", role, err)
-		}
-	}
-	return Runners{commands}, nil
-}
-
-// Run starts a fresh process for each reviewer, then passes all four reviews to
-// the judge. No process receives repository data as arguments or shell source.
+// Run starts a fresh isolated process for each reviewer, then passes all four
+// reviews to the judge. Requests use stdin where supported; Cursor's bounded
+// positional prompt is passed as one argument, never interpreted as shell source.
 func Run(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 	if strings.TrimSpace(c.Spec) == "" || strings.TrimSpace(c.Diff) == "" {
 		return Report{}, errors.New("council needs a non-empty specification and diff")
@@ -140,7 +92,7 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 	if len(c.Diff)+len(c.Spec)+len(c.Evidence) > MaxInput {
 		return Report{}, errors.New("candidate exceeds 512 KiB; narrow the review scope")
 	}
-	if len(runners.commands) != len(roles) {
+	if runners.executable == "" || len(runners.models) != 3 {
 		return Report{}, errors.New("council runners are not configured")
 	}
 	var reviews []Review
@@ -153,7 +105,7 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 	}
 	for _, role := range reviewerRoles {
 		var review reviewResponse
-		if err := invoke(ctx, runners.commands[role], request{"dev-trust.council/v1", role, instructions(role, c.Mode), c, nil}, &review); err != nil {
+		if err := runners.invoke(ctx, request{"dev-trust.council/v1", role, instructions(role, c.Mode), c, nil}, &review); err != nil {
 			return Report{}, err
 		}
 		if review.Status == "incomplete" {
@@ -173,7 +125,7 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 		reviews = append(reviews, Review{role, review.Status, review.Findings, review.Limitations})
 	}
 	var report judgeResponse
-	if err := invoke(ctx, runners.commands["judge"], request{"dev-trust.council/v1", "judge", instructions("judge", c.Mode), c, reviews}, &report); err != nil {
+	if err := runners.invoke(ctx, request{"dev-trust.council/v1", "judge", instructions("judge", c.Mode), c, reviews}, &report); err != nil {
 		return Report{}, err
 	}
 	switch report.Verdict {
@@ -300,38 +252,6 @@ func scanResponseValue(d *json.Decoder, depth int) error {
 	}
 	_, err = d.Token() // Token validates the matching closing delimiter.
 	return err
-}
-
-func invoke(ctx context.Context, argv []string, input request, output any) error {
-	data, err := json.Marshal(input)
-	if err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp("", "dev-trust-council-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	var stdout cappedOutput
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout = dir, bytes.NewReader(data), &stdout
-	// Do not copy provider stderr into PR-facing errors; it can contain secrets.
-	cmd.WaitDelay = time.Second
-	err = cmd.Run()
-	switch {
-	case ctx.Err() != nil:
-		return fmt.Errorf("%s runner: %w", input.Role, ctx.Err())
-	case stdout.exceeded:
-		return fmt.Errorf("%s runner: output exceeds 64 KiB", input.Role)
-	case err != nil:
-		return fmt.Errorf("%s runner: %w", input.Role, err)
-	}
-	if err := decodeResponse(stdout.data.Bytes(), output); err != nil {
-		return fmt.Errorf("%s runner: expected valid response JSON", input.Role)
-	}
-	return nil
 }
 
 type cappedOutput struct {
