@@ -63,34 +63,43 @@ The same decision runs in four places:
 
 The agent never merges. A pull request is opened only with your authorization, and you merge.
 
-## Optional local review council
+## Review council
 
-The council is **off by default**, independent of `dev-trust on/off`. An operator
-chooses and approves five runner commands (four specialists and a judge), their
-provider setup, credentials, pricing and data-sharing policy **before** enabling
-it. No provider is bundled or automatically configured. Repository files never
-select executables or runner arguments.
+The council reviews a local commit range or a GitHub PR URL. It uses the same
+provider and default model trio as the eval loop, without an adapter or runner
+config. Use an authenticated Claude Code, Codex, or Cursor CLI on `PATH`.
+Inside Cursor (`CURSOR_AGENT=1`) or Codex (`CODEX_THREAD_ID` set) the session
+selects the provider; otherwise the default is Claude Code. The council does not
+switch providers on failure. It reuses a supported CLI login file or provider
+API credentials, not the user's agent settings, hooks, or MCP configuration.
+
+| Provider | Default models |
+|----------|----------------|
+| Claude Code | Haiku, Sonnet, Opus |
+| Codex | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol` |
+| Cursor | `composer-2.5`, `cursor-grok-4.6-high`, `grok-4.7-high` |
+
+The three technical specialists use distinct models. The business specialist
+reuses the first, and the judge uses the last. Reviews run in empty temporary
+workspaces. Claude runs without tools, Codex uses read-only mode with shell
+and app tools disabled, and Cursor uses sandboxed Ask mode. Cursor passes the
+request as one command-line argument and rejects requests above 96 KiB instead
+of truncating the material.
+
+### Review a local project
 
 ```bash
-# The JSON lives OUTSIDE the checkout, including after resolving symlinks.
-dev-trust council run --cwd . --spec odd/tasks/items.md --base-ref main \
-  --runners /absolute/operator-config/council.json
-# Enable only this user's checkout; other users and clones remain off.
-dev-trust council on --cwd . --runners /absolute/operator-config/council.json
+dev-trust council run --cwd . --spec odd/tasks/items.md --base-ref main
+# Optional: require the council before this checkout can create a PR via dev-trust.
+dev-trust council on --cwd .
 dev-trust council status --cwd .
-# Enabled manual runs can reuse the saved runners.
-dev-trust council run --cwd . --spec odd/tasks/items.md --feature items --base-ref main
 dev-trust council off --cwd .
 ```
 
-`on`, `off` and `status` print `council: on` or `council: off`. Settings are
-0600 atomic files under the OS user config directory, in
-`dev-trust/council/<SHA256-of-canonical-checkout-path>.json` (0700 directories
-when created). Missing settings mean off; malformed settings fail closed, even
-for `off`. Fix malformed local settings explicitly rather than silently disabling
-a gate. Turning off retains the path but does not reuse it for manual runs: pass
-`--runners` explicitly while off. Rejected runner configuration leaves the toggle
-unchanged. Runner configuration is reloaded for each review.
+The automatic local gate is **off by default**, independent of `dev-trust on/off`.
+Manual review does not require enabling it. The toggle is stored per checkout in
+`dev-trust/council/<SHA256-of-canonical-checkout-path>.json` under the OS user
+config directory. Missing settings mean off; malformed settings fail closed.
 
 Manual `run` requires a clean checkout (including untracked files), a nonempty
 committed diff at HEAD, and a committed regular specification file inside the
@@ -106,7 +115,7 @@ instructions, `legacy` uses legacy guidance, and uninitialized projects are neut
 
 When enabled, **only `dev-trust pr`** runs this additional gate, after successful
 existing evidence generation and before calling `gh`. Approval or approval with
-notes allows creation; blocked, incomplete, malformed or failed runners stop it.
+notes allows creation; blocked, incomplete, malformed or failed reviews stop it.
 The PR candidate is always the target branch's merge base to expected HEAD,
 resolved from the feature upstream's remote target ref (which must be available
 locally); a narrower evidence `--base-ref` cannot shrink it. Enabled PR runs also
@@ -116,7 +125,7 @@ ambiguous, failed or changed refs block. No automatic fetch or checkout occurs.
 This is not atomic server enforcement: refs can change after the final lookup,
 and direct `gh` remains outside this gate. HEAD, cleanliness, target/base, branch,
 upstream and settings are checked
-again after runners return; drift requires fresh evidence/review. Raw model
+again after the review; drift requires fresh evidence/review. Raw model
 output is **never automatically published** in PR bodies or comments. Manual
 `council run` and non-JSON PR runs print the judge's local report after candidate
 revalidation: `council: approved`, `council: approved_with_notes` or
@@ -137,35 +146,25 @@ usage errors exit 2.
 
 This is opt-in **local** defense, not a GitHub ruleset: raw `gh`, APIs, other
 checkouts and users bypass it. Existing hooks, `check`, `gate`, `verify` and CI do
-not acquire this council gate. Execution is **not sandboxed**: runners inherit
-the environment and can access files and the network with your user's privileges.
-Approve their executable paths and argv; use read-only provider setup where
-possible. Treat repository text and provider output as untrusted. The council is
-for defensive review, not exploit reproduction.
+not acquire this council gate. Only send material your provider is allowed to
+process. The council is for defensive review, not exploit reproduction.
 
 ### Review a GitHub PR without a clone
 
 ```bash
-# From any directory; no clone, checkout, worktree or local trust config needed.
-dev-trust council pr https://github.com/OWNER/REPO/pull/123 \
-  --runners /absolute/operator-config/council.json
-# Explicit publication to that same PR (may notify participants):
-dev-trust council pr https://github.com/OWNER/REPO/pull/123 \
-  --runners /absolute/operator-config/council.json --comment
+# From any directory, with an authenticated gh CLI:
+dev-trust council pr https://github.com/OWNER/REPO/pull/123
+# Explicit publication to the same PR (may notify participants):
+dev-trust council pr https://github.com/OWNER/REPO/pull/123 --comment
 # Operator criteria take precedence over the PR description:
-dev-trust council pr https://github.com/OWNER/REPO/pull/123 \
-  --runners /absolute/operator-config/council.json --spec /path/to/requirements.md
+dev-trust council pr https://github.com/OWNER/REPO/pull/123 --spec /path/to/requirements.md
 ```
 
 Only open **GitHub.com** PRs with an inspectable textual patch are supported.
 URLs must be HTTPS, with no credentials, query or fragment. Binary, patchless,
-truncated or unsupported diffs fail closed. This command does not clone or
-execute PR code, run tests, install dependencies, or create a worktree. It invokes
-only `gh` and the operator-selected model runners; runners are **not sandboxed**.
-Local `council on/off` settings are neither read nor changed. Explicit absolute
-`--runners` is mandatory and validated before network access, using the same
-five-role runner protocol below. `dev-trust` does not ship the example
-`review-adapter`; list trusted executable paths in your `council.json`.
+truncated or unsupported diffs fail closed. This command does not clone the PR,
+run its tests, install its dependencies, or create a worktree. Local
+`council on/off` settings are neither read nor changed.
 
 `--spec FILE` reads a local nonempty regular file (at most 512 KiB, bounded
 during reading); invalid explicit files fail rather than falling back. Otherwise
@@ -207,9 +206,9 @@ Install and authenticate `gh` for github.com: metadata/diff access is required
 (including access to private repositories); `--comment` additionally needs
 permission to create issue comments (for example Issues or Pull requests write
 with a fine-grained token, subject to repository policy). PR title, description,
-patch and selected spec are sent to your configured providers: private source
+patch and selected spec are sent to the selected provider: private source
 may leave GitHub and your machine, incur costs and be retained under provider
-policies. Approve that sharing and runner privileges first.
+policies. Check these policies before running a review.
 
 Metadata is pinned around fetching the patch and revalidated after review and
 before publication/display; changed inputs suppress a stale report or POST.
@@ -224,66 +223,18 @@ Exit codes: **0** completed partial/approval (not permission to merge), **1**
 blocked or any fetch/review/revalidation/publication failure, **2** invalid usage.
 Without `--comment` there is no POST. Existing local review/gates are unchanged.
 
-### Operator runner protocol
-
-Use one JSON object with exactly these five keys, each an argv array whose first
-item is an absolute executable path (no shell expansion):
-
-```json
-{
-  "security": ["/absolute/bin/review-adapter", "--role", "security"],
-  "performance": ["/absolute/bin/review-adapter", "--role", "performance"],
-  "architecture": ["/absolute/bin/review-adapter", "--role", "architecture"],
-  "business": ["/absolute/bin/review-adapter", "--role", "business"],
-  "judge": ["/absolute/bin/review-adapter", "--role", "judge"]
-}
-```
-
-The file is limited to 64 KiB. Each role starts in a fresh temporary directory,
-receives one JSON request on **stdin**, and must emit exactly one JSON response
-on **stdout**, no banners or Markdown fences. Each invocation has a two-minute
-timeout and a 64 KiB stdout cap. Stderr is not forwarded into PR-facing errors.
-Request fields: `schema: "dev-trust.council/v1"`, `role`, `instructions`,
-`candidate: {mode, base, head, diff, spec, evidence?}`. Specialist requests contain
-no other reviews; the judge also receives `reviews`, the four specialist results.
-
-Specialist response:
-
-```json
-{"status":"complete","findings":[],"limitations":"Diff-only review"}
-```
-
-Use `status: "incomplete"` when unable to review (fails closed). Each finding
-needs nonempty `class`, `location`, `detail`, `remediation`. Security and
-performance classes: `critical`, `high`, `medium`, `low`; architecture:
-`refactor_recommended`, `optional_improvement`; business: `requirement_failure`, `rule_gap`,
-`ambiguity`. A business `requirement_failure` or literal `[FALHA DE REQUISITO]`
-in its detail always blocks, even if the judge tries to approve.
-
-Judge response (all arrays required):
-
-```json
-{"verdict":"approved_with_notes","summary":"Reviewed the candidate","blockers":[],"recommendations":["Follow up on the noted limitation"],"suggested_changes":[]}
-```
-
-Verdicts are `approved`, `approved_with_notes` (requires recommendations), or
-`blocked` (requires blockers; approvals must not contain blockers). Missing required,
-unknown, duplicate or inconsistent response fields fail closed. Adapters must
-translate provider output into this protocol and must not log credentials or
-publish the supplied code/specification without the operator's consent.
-
 ## Requirements
 
 | Need | When |
 |------|------|
 | Go 1.25.10 or newer (from `go.mod`) | Always, to install dev-trust. |
 | git | Always. dev-trust works on git work trees. |
-| `gh` (GitHub CLI), logged in | Only for `dev-trust pr`. |
+| `gh` (GitHub CLI), logged in | For `dev-trust pr` and `dev-trust council pr`. |
 | Node.js and Playwright | Only for `kind: playwright` drivers. |
 | Android SDK, an emulator (AVD) and Maestro | Only for `kind: android` drivers. |
 | Docker with Compose | Only when `trust.yaml` has an `environment` (`dev-trust env up`). |
 | FFmpeg (`ffprobe` on `PATH`) | Only for drivers with screens: videos must decode. |
-| Claude Code, Codex or Cursor CLI | Only for the agent hooks, and for `dev-trust eval`. |
+| Claude Code, Codex or Cursor CLI | For agent hooks, `dev-trust eval`, and Council reviews. |
 
 ## Install
 
