@@ -80,7 +80,7 @@ func (r *sourceReader) get(kind, sha string, limit int, result any) error {
 	return nil
 }
 func safeSourcePath(p string) bool {
-	if p == "" || len(p) > 4096 || !utf8.ValidString(p) || strings.ContainsAny(p, "\\%?#:") || path.IsAbs(p) || path.Clean(p) != p {
+	if p == "" || len(p) > 4096 || !utf8.ValidString(p) || path.IsAbs(p) || path.Clean(p) != p {
 		return false
 	}
 	for _, part := range strings.Split(p, "/") {

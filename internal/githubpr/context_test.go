@@ -170,9 +170,11 @@ func TestS4ReadContextGapsAndPaths(t *testing.T) {
 		{"directory", "a.txt", "new\n", "040000", 100, false},
 		{"traversal", "../a.txt", "new\n", "", 100, true},
 		{"absolute", "/a.txt", "new\n", "", 100, true},
-		{"query", "a.txt?ref=evil", "new\n", "", 100, true},
-		{"fragment", "a.txt#x", "new\n", "", 100, true},
-		{"escape", "a%2ftxt", "new\n", "", 100, true},
+		{"query", "a.txt?ref=evil", "new\n", "", 100, false},
+		{"fragment", "a.txt#x", "new\n", "", 100, false},
+		{"escape", "a%2ftxt", "new\n", "", 100, false},
+		{"colon", "a:name.js", "new\n", "", 100, false},
+		{"percent", "a%name.js", "new\n", "", 100, false},
 		{"quoted space", `"a space.js"`, "new\n", "", 100, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,7 +195,7 @@ func TestS4ReadContextGapsAndPaths(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "complete" || tc.name == "quoted space" {
+			if tc.name == "complete" || tc.name == "quoted space" || tc.name == "query" || tc.name == "fragment" || tc.name == "escape" || tc.name == "colon" || tc.name == "percent" {
 				if len(got.Files) != 1 || got.Files[0].Content != tc.content {
 					t.Fatalf("%+v", got)
 				}

@@ -162,7 +162,7 @@ func TestS4ReadContextQuotedGitPaths(t *testing.T) {
 		{"octal unicode", `a\303\251.js`, "aé.js", false},
 		{"tab", `a\t.js`, "a\t.js", true},
 		{"newline", `a\n.js`, "a\n.js", true},
-		{"backslash", `a\\b.js`, "a\\b.js", true},
+		{"backslash", `a\\b.js`, "a\\b.js", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			diff := fmt.Sprintf("diff --git \"a/%s\" \"b/%s\"\n--- \"a/%s\"\n+++ \"b/%s\"\n@@ -1 +1 @@\n-old\n+new\n", tc.quoted, tc.quoted, tc.quoted, tc.quoted)
