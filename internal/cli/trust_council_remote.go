@@ -18,7 +18,7 @@ const councilRemoteUsage = "usage: dev-trust council pr <github-pr-url> [--spec 
 // Dispatch independently of checkout discovery, trust settings and local gates.
 func runTrustCouncilRemote(args []string, out io.Writer) error {
 	if len(args) == 3 && args[2] == "--help" {
-		_, err := fmt.Fprintln(out, councilRemoteUsage)
+		_, err := fmt.Fprintln(out, councilRemoteUsage+"\n\n"+councilReviewHelp)
 		return err
 	}
 	invalid := func() error { return usageError(councilRemoteUsage, args) }
@@ -111,8 +111,8 @@ func runTrustCouncilRemote(args []string, out io.Writer) error {
 			return err
 		}
 	}
-	if report.Verdict == "blocked" {
-		return fmt.Errorf("council: blocked")
+	if report.Verdict == "blocked" || report.Verdict == council.VerdictNeedsReview {
+		return fmt.Errorf("council: %s", report.Verdict)
 	}
 	return nil
 }

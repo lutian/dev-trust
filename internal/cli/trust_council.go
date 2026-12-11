@@ -21,6 +21,15 @@ import (
 
 const councilUsage = "usage: dev-trust council <on|off|status|run> --cwd <project-root> [--spec <file>] [--feature <name>] [--base-ref <ref>] | dev-trust council pr <github-pr-url> [--spec FILE] [--comment]"
 
+const councilReviewHelp = `Four specialists (security, performance, architecture, business) and a judge
+review the supplied evidence, including when business criteria are missing.
+needs_review means insufficient evidence, not approval; blocked means confirmed
+blocking problems. Both exit 1 and prevent the enabled local PR gate from creating
+a PR. Reports disclose coverage, limitations and available findings; Council does
+not run tests or invent test results or scores. --comment explicitly publishes one
+informational report to the same PR, including non-approval; without it no comment
+is posted. See README for evidence limits and provider/data policy.`
+
 type councilState struct {
 	Enabled bool `json:"enabled"`
 }
@@ -104,7 +113,7 @@ func councilRunners() (council.Runners, error) {
 
 func runTrustCouncil(args []string, out io.Writer) error {
 	if len(args) == 2 && args[1] == "--help" {
-		_, err := fmt.Fprintln(out, councilUsage)
+		_, err := fmt.Fprintln(out, councilUsage+"\n\n"+councilReviewHelp)
 		return err
 	}
 	if len(args) < 2 {
@@ -277,26 +286,38 @@ func executeCouncil(root, spec, ref, evidence string, out io.Writer, validate fu
 	if _, err = io.WriteString(out, councilLocalReport(report)); err != nil {
 		return err
 	}
-	if report.Verdict == "blocked" {
-		return fmt.Errorf("council: blocked")
+	if report.Verdict == "blocked" || report.Verdict == council.VerdictNeedsReview {
+		return fmt.Errorf("council: %s", report.Verdict)
 	}
 	return nil
 }
 
-// Bound each of at most 19 values to 256 runes before ASCII quoting. Even
-// worst-case Unicode escaping keeps the complete report below 64 KiB. Quoting
-// prevents control characters, terminal escapes and bidi controls from altering
-// the report's structure. None of this text is added to GitHub evidence.
+// Bound and ASCII-quote model values before rendering. With coverage, the 19
+// summary/section values use 128 runes, leaving room for four specialist records
+// (256-rune limitations and one finding with four 128-rune fields each). Even
+// worst-case escaping plus Markdown indentation stays below 64 KiB.
 func councilLocalReport(report council.Report) string {
-	quote := func(value string) string {
+	coverage := report.Verdict == council.VerdictNeedsReview
+	for _, review := range report.Reviews {
+		coverage = coverage || review.Status == "incomplete"
+	}
+	quoteLimit := func(value string, limit int) string {
 		runes := []rune(value)
-		if len(runes) > 256 {
-			return strconv.QuoteToASCII(string(runes[:256])) + " [truncated]"
+		if len(runes) > limit {
+			return strconv.QuoteToASCII(string(runes[:limit])) + " [truncated]"
 		}
 		return strconv.QuoteToASCII(value)
 	}
+	limit := 256
+	if coverage {
+		limit = 128
+	}
+	quote := func(value string) string { return quoteLimit(value, limit) }
 	var out strings.Builder
 	fmt.Fprintf(&out, "council: %s\nSummary: %s\n", report.Verdict, quote(report.Summary))
+	if report.Verdict == council.VerdictNeedsReview {
+		out.WriteString("Not approved: material evidence is insufficient. Resolve the review gaps and rerun validation before approval.\n")
+	}
 	for _, section := range []struct {
 		title string
 		items []string
@@ -314,6 +335,24 @@ func councilLocalReport(report council.Report) string {
 		}
 		if len(section.items) > 6 {
 			fmt.Fprintf(&out, "- [%d additional items omitted]\n", len(section.items)-6)
+		}
+	}
+	if coverage {
+		out.WriteString("\n### Specialist coverage and evidence\n")
+		for _, review := range report.Reviews[:min(len(report.Reviews), 4)] {
+			fmt.Fprintf(&out, "- Role: %s; status: %s\n", quoteLimit(review.Role, 16), quoteLimit(review.Status, 16))
+			if review.Limitations != "" {
+				fmt.Fprintf(&out, "  Limitations: %s\n", quoteLimit(review.Limitations, 256))
+			}
+			if len(review.Findings) == 0 {
+				out.WriteString("  Findings: none reported (not proof of correctness).\n")
+			}
+			for _, finding := range review.Findings[:min(len(review.Findings), 1)] {
+				fmt.Fprintf(&out, "  Finding: %s at %s\n  Evidence: %s\n  Remediation: %s\n", quoteLimit(finding.Class, 128), quoteLimit(finding.Location, 128), quoteLimit(finding.Detail, 128), quoteLimit(finding.Remediation, 128))
+			}
+			if len(review.Findings) > 1 {
+				fmt.Fprintf(&out, "  [%d additional findings omitted]\n", len(review.Findings)-1)
+			}
 		}
 	}
 	return out.String()

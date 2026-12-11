@@ -114,10 +114,14 @@ COMMANDS
             skill dev-trust ships is a skill-outdated notice
   council   Defensive review: pr <github-pr-url> needs no clone or --cwd;
             uses the current eval provider (Cursor, then Codex, else Claude Code)
-            and its built-in model trio. --spec overrides description criteria,
-            otherwise partial (no business validation). --comment explicitly
-            posts an informational report, never a formal review. Local run and
-            on/off gates remain separate. See README for provider/data policy.
+            and its built-in model trio: four specialists plus a judge, even
+            without criteria. --spec overrides description criteria. needs_review
+            means insufficient evidence; blocked means confirmed blockers. Both
+            exit 1, never approval. Reports disclose coverage and limitations;
+            Council does not run tests or invent results/scores. --comment posts
+            one informational report to the same PR, including non-approval;
+            without it no comment is posted. Local run and on/off gates remain
+            separate. See README for evidence limits and provider/data policy.
   baseline  With --tighten, lower the baseline to the violations that remain
   hooks     Install or remove the trust block in the git pre-commit and
             pre-push hooks (honors core.hooksPath; runs before existing shell

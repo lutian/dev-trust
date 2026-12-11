@@ -12,8 +12,8 @@ import (
 	"unicode"
 )
 
-// VerdictPartial denotes technical findings without business validation, not approval.
-const VerdictPartial = "partial"
+// VerdictNeedsReview denotes insufficient material evidence, never approval.
+const VerdictNeedsReview = "needs_review"
 
 const (
 	maxResponse = 64 << 10
@@ -72,12 +72,9 @@ func Run(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 	return run(ctx, c, runners, false)
 }
 
-// RunPartial reviews only security, performance and architecture, then judges
-// those three reviews. Spec must be blank: supplied business criteria must use
-// Run instead. Findings are not proof of correctness or full approval; business
-// coverage is omitted. The judge wire format remains unchanged, but any otherwise
-// approved verdict becomes VerdictPartial. Genuine technical blockers stay blocked.
-// Every successful report prepends an engine-owned business-coverage disclosure.
+// RunPartial retains the criteria-free entry point for callers. All four
+// specialists assess observable evidence, without inventing business requirements.
+// Missing criteria always prevent approval; confirmed blockers still take priority.
 func RunPartial(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 	if strings.TrimSpace(c.Spec) != "" {
 		return Report{}, errors.New("partial council requires a blank specification")
@@ -97,30 +94,35 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 	}
 	var reviews []Review
 	var mandatory []string
+	var gaps []string
+	var nextSteps []string
 	reviewerRoles := roles[:4]
 	instructions := prompt
 	if partial {
-		reviewerRoles = roles[:3]
 		instructions = partialPrompt
+		gaps = append(gaps, "Business requirements were not validated.")
+		nextSteps = append(nextSteps, "Supply business requirements and acceptance criteria, then rerun the council.")
 	}
 	for _, role := range reviewerRoles {
 		var review reviewResponse
 		if err := runners.invoke(ctx, request{"dev-trust.council/v1", role, instructions(role, c.Mode), c, nil}, &review); err != nil {
 			return Report{}, err
 		}
-		if review.Status == "incomplete" {
-			return Report{}, fmt.Errorf("%s review incomplete: %s", role, review.Limitations)
-		}
-		if review.Status != "complete" || review.Findings == nil {
+		if (review.Status != "complete" && review.Status != "incomplete") || review.Findings == nil ||
+			(review.Status == "incomplete" && blank(review.Limitations)) {
 			return Report{}, fmt.Errorf("%s: invalid review", role)
 		}
 		for _, f := range review.Findings {
 			if !classes[role][f.Class] || blank(f.Location, f.Detail, f.Remediation) {
 				return Report{}, fmt.Errorf("%s: invalid finding", role)
 			}
-			if role == "business" && (f.Class == "requirement_failure" || strings.Contains(f.Detail, "[FALHA DE REQUISITO]")) {
+			if !partial && role == "business" && (f.Class == "requirement_failure" || strings.Contains(f.Detail, "[FALHA DE REQUISITO]")) {
 				mandatory = append(mandatory, fmt.Sprintf("Requirement failure at %s: %s. Correction: %s", f.Location, f.Detail, f.Remediation))
 			}
+		}
+		if review.Status == "incomplete" {
+			gaps = append(gaps, fmt.Sprintf("%s review incomplete: %s", role, review.Limitations))
+			nextSteps = append(nextSteps, fmt.Sprintf("Resolve the %s review limitation and rerun validation: %s", role, review.Limitations))
 		}
 		reviews = append(reviews, Review{role, review.Status, review.Findings, review.Limitations})
 	}
@@ -129,13 +131,14 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 		return Report{}, err
 	}
 	switch report.Verdict {
-	case "approved", "approved_with_notes", "blocked":
+	case "approved", "approved_with_notes", "blocked", VerdictNeedsReview:
 	default:
 		return Report{}, errors.New("judge: invalid verdict")
 	}
 	if report.Blockers == nil || report.Recommendations == nil || report.SuggestedChanges == nil || blank(report.Summary) ||
 		blank(report.Blockers...) || blank(report.Recommendations...) || blank(report.SuggestedChanges...) ||
-		(report.Verdict == "blocked") != (len(report.Blockers) > 0) || (report.Verdict == "approved_with_notes" && len(report.Recommendations) == 0) {
+		(report.Verdict == "blocked") != (len(report.Blockers) > 0) || (report.Verdict == "approved_with_notes" && len(report.Recommendations) == 0) ||
+		(report.Verdict == VerdictNeedsReview && len(report.SuggestedChanges) == 0) {
 		return Report{}, errors.New("judge: inconsistent or incomplete verdict")
 	}
 	if len(mandatory) > 0 {
@@ -145,11 +148,13 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 		report.Verdict = "blocked"
 		report.Blockers = append(report.Blockers, mandatory...)
 	}
-	if partial {
-		report.Summary = "Business requirements were not validated.\n" + report.Summary
-		if report.Verdict != "blocked" {
-			report.Verdict = VerdictPartial
+	if len(gaps) > 0 {
+		if report.Verdict == "approved" || report.Verdict == "approved_with_notes" {
+			report.Verdict = VerdictNeedsReview
+			report.Summary = "Needs review: material evidence is insufficient.\nTechnical assessment (not approval): " + report.Summary
 		}
+		report.Summary = strings.Join(gaps, "\n") + "\n" + report.Summary
+		report.SuggestedChanges = append(report.SuggestedChanges, nextSteps...)
 	}
 	return Report{report.Verdict, report.Summary, report.Blockers, report.Recommendations, report.SuggestedChanges, reviews}, nil
 }

@@ -79,8 +79,23 @@ API credentials, not the user's agent settings, hooks, or MCP configuration.
 | Codex | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol` |
 | Cursor | `composer-2.5`, `cursor-grok-4.6-high`, `grok-4.7-high` |
 
-The three technical specialists use distinct models. The business specialist
-reuses the first, and the judge uses the last. Reviews run in empty temporary
+Every review gathers **four specialists** (security, performance, architecture,
+business), then a **judge** assesses all four reports. The three technical
+specialists use distinct models. The business specialist reuses the first, and
+the judge uses the last. An incomplete specialist report retains its available
+findings and limitations; it does not skip the remaining specialists or judge.
+
+| Verdict | Meaning | Exit |
+|---------|---------|------|
+| `approved` / `approved_with_notes` | Evidence supports approval, possibly with recommendations; not permission to merge | 0 |
+| `needs_review` (Needs review) | Material evidence or business criteria are missing; **not approval** | 1 |
+| `blocked` | Confirmed blocking problems require fixes, even if other coverage is incomplete | 1 |
+
+Reports use the supplied patch, criteria and available evidence only. They do
+not invent tests, test results, measurements or reviewer scores. Council does
+not run tests; passing supplied validation is not proof of unreviewed behavior.
+
+Reviews run in empty temporary
 workspaces. Claude runs without tools, Codex uses read-only mode with shell
 and app tools disabled, and Cursor uses sandboxed Ask mode. Cursor passes the
 request as one command-line argument and rejects requests above 96 KiB instead
@@ -115,7 +130,8 @@ instructions, `legacy` uses legacy guidance, and uninitialized projects are neut
 
 When enabled, **only `dev-trust pr`** runs this additional gate, after successful
 existing evidence generation and before calling `gh`. Approval or approval with
-notes allows creation; blocked, incomplete, malformed or failed reviews stop it.
+notes allows creation; `needs_review`, blocked, malformed or failed reviews stop
+it without calling `gh pr create`.
 The PR candidate is always the target branch's merge base to expected HEAD,
 resolved from the feature upstream's remote target ref (which must be available
 locally); a narrower evidence `--base-ref` cannot shrink it. Enabled PR runs also
@@ -128,16 +144,22 @@ upstream and settings are checked
 again after the review; drift requires fresh evidence/review. Raw model
 output is **never automatically published** in PR bodies or comments. Manual
 `council run` and non-JSON PR runs print the judge's local report after candidate
-revalidation: `council: approved`, `council: approved_with_notes` or
-`council: blocked`, the executive summary, and all three sections (blocking
+revalidation: the verdict, executive summary, and all three sections (blocking
 problems, recommended improvements, suggested changes). Empty sections say
-`None.`. A blocked review prints its report before returning `council: blocked`
-as an error. Invalid or stale reviews print no council report. `pr --json`
-remains a single machine-readable response without review text.
+`None.`. A `needs_review` or blocked review prints its report before returning
+`council: needs_review` or `council: blocked` as an error. Needs-review reports
+and reports with incomplete specialists also show each role's status, available
+finding evidence/location/remediation and limitations separately from the summary,
+so summary clipping does not hide incomplete coverage. Invalid or stale reviews
+print no council report. `pr --json` returns a single machine-readable response
+without review text.
 
-The local report is bounded below 64 KiB: summary and individual items are
-limited to 256 Unicode code points, with at most six items per section.
-`[truncated]` and an omitted-item count disclose clipping. Model-supplied values
+The report, including the optional GitHub comment, is bounded below 64 KiB.
+Summary and individual items are limited to 256 Unicode code points (128 when
+specialist coverage is included), with at most six items per section. Coverage
+shows all four roles, up to 256 code points per limitation, and one finding per
+role with up to 128 code points per field. `[truncated]` and omitted-item/finding
+counts disclose clipping. Model-supplied values
 are quoted with ASCII escaping, so newlines, terminal escape sequences and
 Unicode direction controls cannot forge report headings or manipulate the
 terminal. The report is local feedback, not automatically applied code or
@@ -187,16 +209,17 @@ the description uses this deliberately conservative grammar:
   Continuation lines and surrounding prose are not inferred as requirements.
   Use an explicit spec for criteria outside this narrow grammar.
 
-With criteria, the unchanged strict four-specialist review runs, including
-business validation. Without criteria, only security, performance and
-architecture plus the judge run: the verdict is **partial**, never full approval,
-and explicitly says business requirements were not validated. Real technical
-blockers remain **blocked** with that same disclosure; requirement failures in
-strict review also remain blocked. Neither outcome is proof of correctness.
+With or without criteria, all four specialists and the judge run. Without
+criteria, the business specialist assesses only observable evidence, not invented
+requirements. The report explicitly says business requirements were not validated
+and returns **needs_review**, never approval. Material gaps in any specialist's
+review also prevent approval and identify what needs validation. Confirmed
+technical blockers and requirement failures produce **blocked**, with any missing
+coverage still disclosed. Neither outcome is proof of correctness.
 
 The terminal report includes the reviewed head/base SHAs, verdict, summary,
 blocking problems, recommendations and suggestions. `--comment` publishes this
-informational report even for partial or blocked verdicts, as one general comment
+informational report even for needs-review or blocked verdicts, as one general comment
 on the same PR, **not** GitHub approve/request-changes and never a merge decision.
 Model values are clipped, ASCII-quoted and confined to an indented Markdown code
 block, so mentions, links, HTML, Markdown and control sequences are inert.
@@ -219,9 +242,11 @@ ambiguous comment attempt is never retried automatically; **inspect the PR befor
 rerunning** to avoid duplicates. Rerunning
 with `--comment` is a new publication request.
 
-Exit codes: **0** completed partial/approval (not permission to merge), **1**
-blocked or any fetch/review/revalidation/publication failure, **2** invalid usage.
-Without `--comment` there is no POST. Existing local review/gates are unchanged.
+Exit codes: **0** approval/approval with notes (not permission to merge), **1**
+needs-review, blocked or any fetch/review/revalidation/publication failure, **2**
+invalid usage. A confirmed comment URL is printed even when the verdict exits 1.
+Without `--comment` there is no POST. Remote review is independent of the local
+gate toggle.
 
 ## Requirements
 

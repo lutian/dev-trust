@@ -33,6 +33,7 @@ func TestCLICouncilProcess(t *testing.T) {
 	councilRestoreMockEnv(os.Args[4])
 	var req struct {
 		Role      string
+		Reviews   []struct{ Role, Status, Limitations string }
 		Candidate struct{ Base, Head, Diff, Spec, Evidence, Mode string }
 	}
 	b := councilMockInput(provider, os.Args[7:])
@@ -40,6 +41,11 @@ func TestCLICouncilProcess(t *testing.T) {
 		os.Exit(3)
 	}
 	role := req.Role
+	if role == "judge" && scenario == "incomplete" {
+		if len(req.Reviews) != 4 || req.Reviews[0].Role != "security" || req.Reviews[0].Status != "incomplete" || req.Reviews[3].Role != "business" {
+			os.Exit(10)
+		}
+	}
 	councilMockModel(provider, role, os.Args[7:])
 	if feature := os.Getenv("COUNCIL_EXPECT_FEATURE"); feature != "" && req.Candidate.Evidence != "Untrusted review context: feature = "+feature {
 		os.Exit(8)
@@ -100,6 +106,8 @@ func TestCLICouncilProcess(t *testing.T) {
 		default:
 			councilProviderReply(provider, `{"verdict":"approved","summary":"OK","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		}
+	} else if role == "security" && scenario == "incomplete" {
+		councilProviderReply(provider, `{"status":"incomplete","findings":[{"class":"high","location":"a.txt:1","detail":"Confirmed unsafe access","remediation":"Check authorization"}],"limitations":"Authorization contract unavailable; validate access before merging."}`)
 	} else {
 		councilProviderReply(provider, `{"status":"complete","findings":[]}`)
 	}
@@ -248,13 +256,13 @@ func TestCouncilProviderSelection(t *testing.T) {
 				t.Setenv("CODEX_THREAD_ID", tc.codex)
 				councilTestEnv(t, "COUNCIL_EXPECT_PROVIDER", tc.provider)
 				out, err := runTrustCapture(args...)
-				if err != nil {
+				if (mode == "local" && err != nil) || (mode == "remote" && (ExitCode(err) != 1 || err.Error() != "council: needs_review")) {
 					t.Fatalf("%q %v", out, err)
 				}
 				if mode == "local" && out != councilOKOutput {
 					t.Fatalf("%q", out)
 				}
-				if mode == "remote" && !strings.Contains(out, "council: partial\n") {
+				if mode == "remote" && !strings.Contains(out, "council: needs_review\n") {
 					t.Fatalf("%q", out)
 				}
 			})
@@ -539,7 +547,7 @@ func TestCouncilUsageAndManualWhileDisabled(t *testing.T) {
 const councilOKOutput = "council: approved\nSummary: \"OK\"\n\n### 1. Blocking problems (required fixes)\n- None.\n\n### 2. Recommended improvements\n- None.\n\n### 3. Suggested changes\n- None.\n"
 
 func TestCouncilLocalReport(t *testing.T) {
-	for _, scenario := range []string{"ok", "blocked", "report", "long-report", "invalid", "drift"} {
+	for _, scenario := range []string{"ok", "blocked", "report", "long-report", "incomplete", "invalid", "drift"} {
 		for _, mode := range []string{"manual", "pr", "json"} {
 			t.Run(scenario+"/"+mode, func(t *testing.T) {
 				root := prProject(t)
@@ -561,7 +569,7 @@ func TestCouncilLocalReport(t *testing.T) {
 						out, err = runPR(t, root)
 					}
 				}
-				allow := scenario != "blocked" && scenario != "invalid" && scenario != "drift"
+				allow := scenario != "blocked" && scenario != "incomplete" && scenario != "invalid" && scenario != "drift"
 				if (ExitCode(err) == 0) != allow {
 					t.Fatalf("exit=%d err=%v output=%q", ExitCode(err), err, out)
 				}
@@ -575,6 +583,9 @@ func TestCouncilLocalReport(t *testing.T) {
 					var obj map[string]any
 					if json.Unmarshal([]byte(out), &obj) != nil || obj["schema"] != "dev-trust.pr/v1" {
 						t.Fatalf("invalid machine output: %q", out)
+					}
+					if scenario == "incomplete" && (obj["outcome"] != "failed" || obj["error"] != "council: needs_review" || ExitCode(err) != 1) {
+						t.Fatalf("JSON non-approval: %q %v", out, err)
 					}
 					if strings.Contains(out, "###") || strings.Contains(out, "Review") || strings.Contains(out, "Keep") {
 						t.Fatalf("report in JSON: %q", out)
@@ -598,6 +609,16 @@ func TestCouncilLocalReport(t *testing.T) {
 					if scenario == "blocked" {
 						if !strings.Contains(out, "council: blocked\nSummary: \"No\"") || !strings.Contains(out, "- \"Fix\"\n") || err.Error() != "council: blocked" {
 							t.Fatalf("blocked: %q %v", out, err)
+						}
+					}
+					if scenario == "incomplete" {
+						if err == nil || err.Error() != "council: needs_review" || ExitCode(err) != 1 {
+							t.Fatalf("non-approval: %q %v", out, err)
+						}
+						for _, text := range []string{"council: needs_review", "security", "incomplete", "performance", "architecture", "business", "Authorization contract unavailable", "a.txt:1", "Confirmed unsafe access", "Check authorization"} {
+							if !strings.Contains(out, text) {
+								t.Fatalf("missing %q: %q", text, out)
+							}
 						}
 					}
 					if scenario == "report" {

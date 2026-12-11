@@ -41,15 +41,15 @@ func TestPartialProcess(t *testing.T) {
 	}
 	fmt.Fprintf(f, "%s %d\n", role, os.Getpid())
 	f.Close()
-	if !strings.Contains(input.Instructions, "business review is omitted") || !strings.Contains(input.Instructions, "findings, not proof") {
+	if !strings.Contains(input.Instructions, "business reviewer must assess observable") || !strings.Contains(input.Instructions, "findings, not proof") {
 		os.Exit(2)
 	}
 	if role == "judge" {
-		if len(input.Reviews) != 3 {
+		if len(input.Reviews) != 4 {
 			os.Exit(2)
 		}
 		for i, r := range input.Reviews {
-			if r.Role != []string{"security", "performance", "architecture"}[i] || r.Status != "complete" || len(r.Findings) != 0 {
+			if r.Role != []string{"security", "performance", "architecture", "business"}[i] || (r.Status != "complete" && !(scenario == "incomplete" && r.Role == "security" && r.Status == "incomplete" && r.Limitations == "Missing technical context")) || len(r.Findings) != 0 {
 				os.Exit(2)
 			}
 		}
@@ -71,7 +71,7 @@ func TestPartialProcess(t *testing.T) {
 			fixtureOutput(`{"verdict":"approved","summary":"All checks passed.","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		}
 	} else {
-		if role == "business" || len(input.Reviews) != 0 {
+		if len(input.Reviews) != 0 {
 			os.Exit(2)
 		}
 		if role == "architecture" && !strings.Contains(input.Instructions, "legacy profile") {
@@ -107,14 +107,14 @@ func partialRunners(t *testing.T, scenario string) (council.Runners, string) {
 
 func TestRunPartial(t *testing.T) {
 	for _, tc := range []struct{ scenario, verdict, errText string }{
-		{"approved", council.VerdictPartial, ""}, {"notes", council.VerdictPartial, ""}, {"blocked", "blocked", ""},
+		{"approved", council.VerdictNeedsReview, ""}, {"notes", council.VerdictNeedsReview, ""}, {"blocked", "blocked", ""},
 		{"wire-partial", "", "judge: invalid verdict"},
 		{"inconsistent", "", "judge: inconsistent or incomplete verdict"},
 		{"duplicate", "", "judge runner: expected valid response JSON"},
 		{"stderr", "", "security runner: exit status 7"},
 		{"large-output", "", "security runner: output exceeds 64 KiB"},
 		{"malformed", "", "security: invalid review"},
-		{"incomplete", "", "security review incomplete: Missing technical context"},
+		{"incomplete", council.VerdictNeedsReview, ""},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			runners, log := partialRunners(t, tc.scenario)
@@ -126,19 +126,23 @@ func TestRunPartial(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got.Verdict != tc.verdict || len(got.Reviews) != 3 {
+			if err != nil || got.Verdict != tc.verdict || len(got.Reviews) != 4 {
 				t.Fatalf("got %+v, %v", got, err)
 			}
-			judgeSummary := "All checks passed."
+			judgeSummary := "Needs review: material evidence is insufficient.\nTechnical assessment (not approval): All checks passed."
 			if tc.scenario == "notes" {
-				judgeSummary = "Technical findings"
-			} else if tc.scenario == "blocked" {
-				judgeSummary = "Technical blocker"
+				judgeSummary = "Needs review: material evidence is insufficient.\nTechnical assessment (not approval): Technical findings"
 			}
-			if want := "Business requirements were not validated.\n" + judgeSummary; got.Summary != want {
+			gaps := "Business requirements were not validated.\n"
+			if tc.scenario == "blocked" {
+				judgeSummary = "Technical blocker"
+			} else if tc.scenario == "incomplete" {
+				gaps += "security review incomplete: Missing technical context\n"
+			}
+			if want := gaps + judgeSummary; got.Summary != want {
 				t.Fatalf("summary = %q, want %q", got.Summary, want)
 			}
-			if tc.scenario == "blocked" && (!reflect.DeepEqual(got.Blockers, []string{"Concrete regression"}) || !reflect.DeepEqual(got.SuggestedChanges, []string{"Fix regression"})) {
+			if tc.scenario == "blocked" && (!reflect.DeepEqual(got.Blockers, []string{"Concrete regression"}) || !reflect.DeepEqual(got.SuggestedChanges, []string{"Fix regression", "Supply business requirements and acceptance criteria, then rerun the council."})) {
 				t.Fatalf("blocker changed: %+v", got)
 			}
 			if tc.scenario == "notes" && !reflect.DeepEqual(got.Recommendations, []string{"Measure load"}) {
@@ -149,11 +153,11 @@ func TestRunPartial(t *testing.T) {
 				t.Fatal(err)
 			}
 			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-			if len(lines) != 4 {
+			if len(lines) != 5 {
 				t.Fatalf("calls: %s", data)
 			}
 			pids := map[string]bool{}
-			for i, role := range []string{"security", "performance", "architecture", "judge"} {
+			for i, role := range []string{"security", "performance", "architecture", "business", "judge"} {
 				fields := strings.Fields(lines[i])
 				if len(fields) != 2 || fields[0] != role || pids[fields[1]] {
 					t.Fatalf("not independent ordered processes: %s", data)

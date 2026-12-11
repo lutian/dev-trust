@@ -93,7 +93,7 @@ func TestRun(t *testing.T) {
 		{"duplicate-verdict", "", "judge runner: expected valid response JSON", 0},
 		{"alias-verdict", "", "judge runner: expected valid response JSON", 0},
 		{"deep-json", "", "security runner: expected valid response JSON", 0},
-		{"incomplete", "", "business review incomplete: Missing context", 0},
+		{"incomplete", council.VerdictNeedsReview, "", 4},
 		{"malformed", "", "security: invalid review", 0},
 		{"invalid-verdict", "", "judge: invalid verdict", 0},
 	} {
@@ -112,6 +112,9 @@ func TestRun(t *testing.T) {
 			wantSummary := "Candidate passed"
 			if tc.scenario == "requirement" || tc.scenario == "marked-requirement" {
 				wantSummary = "Blocked: the business review found a requirement failure."
+			}
+			if tc.scenario == "incomplete" {
+				wantSummary = "business review incomplete: Missing context\nNeeds review: material evidence is insufficient.\nTechnical assessment (not approval): Candidate passed"
 			}
 			if got.Summary != wantSummary {
 				t.Fatalf("strict summary changed: got %q, want %q", got.Summary, wantSummary)
