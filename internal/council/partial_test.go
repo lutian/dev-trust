@@ -65,7 +65,7 @@ func TestPartialProcess(t *testing.T) {
 		case "duplicate":
 			fmt.Print(`{"verdict":"blocked","verdict":"approved","summary":"Wrong","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		default:
-			fmt.Print(`{"verdict":"approved","summary":"Technical findings","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fmt.Print(`{"verdict":"approved","summary":"All checks passed.","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		}
 	} else {
 		if role == "business" || len(input.Reviews) != 0 {
@@ -146,7 +146,16 @@ func TestRunPartial(t *testing.T) {
 			if err != nil || got.Verdict != tc.verdict || len(got.Reviews) != 3 {
 				t.Fatalf("got %+v, %v", got, err)
 			}
-			if tc.scenario == "blocked" && (got.Summary != "Technical blocker" || !reflect.DeepEqual(got.Blockers, []string{"Concrete regression"}) || !reflect.DeepEqual(got.SuggestedChanges, []string{"Fix regression"})) {
+			judgeSummary := "All checks passed."
+			if tc.scenario == "notes" {
+				judgeSummary = "Technical findings"
+			} else if tc.scenario == "blocked" {
+				judgeSummary = "Technical blocker"
+			}
+			if want := "Business requirements were not validated.\n" + judgeSummary; got.Summary != want {
+				t.Fatalf("summary = %q, want %q", got.Summary, want)
+			}
+			if tc.scenario == "blocked" && (!reflect.DeepEqual(got.Blockers, []string{"Concrete regression"}) || !reflect.DeepEqual(got.SuggestedChanges, []string{"Fix regression"})) {
 				t.Fatalf("blocker changed: %+v", got)
 			}
 			if tc.scenario == "notes" && !reflect.DeepEqual(got.Recommendations, []string{"Measure load"}) {

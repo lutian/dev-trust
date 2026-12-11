@@ -125,6 +125,7 @@ func Run(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 // Run instead. Findings are not proof of correctness or full approval; business
 // coverage is omitted. The judge wire format remains unchanged, but any otherwise
 // approved verdict becomes VerdictPartial. Genuine technical blockers stay blocked.
+// Every successful report prepends an engine-owned business-coverage disclosure.
 func RunPartial(ctx context.Context, c Candidate, runners Runners) (Report, error) {
 	if strings.TrimSpace(c.Spec) != "" {
 		return Report{}, errors.New("partial council requires a blank specification")
@@ -192,8 +193,11 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 		report.Verdict = "blocked"
 		report.Blockers = append(report.Blockers, mandatory...)
 	}
-	if partial && report.Verdict != "blocked" {
-		report.Verdict = VerdictPartial
+	if partial {
+		report.Summary = "Business requirements were not validated.\n" + report.Summary
+		if report.Verdict != "blocked" {
+			report.Verdict = VerdictPartial
+		}
 	}
 	return Report{report.Verdict, report.Summary, report.Blockers, report.Recommendations, report.SuggestedChanges, reviews}, nil
 }

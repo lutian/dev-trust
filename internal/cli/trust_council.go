@@ -19,7 +19,7 @@ import (
 	"github.com/lutian/dev-trust/internal/trust"
 )
 
-const councilUsage = "usage: dev-trust council <on|off|status|run> --cwd <project-root> [--runners <absolute-json>] [--spec <file>] [--feature <name>] [--base-ref <ref>]"
+const councilUsage = "usage: dev-trust council <on|off|status|run> --cwd <project-root> [--runners <absolute-json>] [--spec <file>] [--feature <name>] [--base-ref <ref>] | dev-trust council pr <github-pr-url> --runners <absolute-json> [--spec FILE] [--comment]"
 
 type councilState struct {
 	Enabled bool   `json:"enabled"`
