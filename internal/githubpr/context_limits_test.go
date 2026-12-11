@@ -137,12 +137,22 @@ func TestS4ReadContextBounds(t *testing.T) {
 			t.Fatalf("%+v %v", got, err)
 		}
 	})
+	t.Run("child deadline", func(t *testing.T) {
+		c, s, r := sourceFixture(t, patch, map[string]string{"a.txt": "new\n"}, nil)
+		originalLimit := sourceTimeLimit
+		sourceTimeLimit = 0
+		t.Cleanup(func() { sourceTimeLimit = originalLimit })
+		got, err := c.ReadContext(context.Background(), s, 100)
+		if !errors.Is(err, context.DeadlineExceeded) || len(*r) != 0 || len(got.Gaps) != 0 || len(got.Files) != 0 {
+			t.Fatalf("%+v %v %v", got, err, *r)
+		}
+	})
 	t.Run("deadline", func(t *testing.T) {
 		c, s, r := sourceFixture(t, patch, map[string]string{"a.txt": "new\n"}, nil)
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer cancel()
 		got, err := c.ReadContext(ctx, s, 100)
-		if err != nil || len(*r) != 0 || len(got.Gaps) == 0 {
+		if !errors.Is(err, context.DeadlineExceeded) || len(*r) != 0 || len(got.Gaps) != 0 || len(got.Files) != 0 {
 			t.Fatalf("%+v %v %v", got, err, *r)
 		}
 	})

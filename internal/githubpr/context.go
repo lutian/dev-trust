@@ -41,8 +41,9 @@ const (
 	sourceRequestLimit = 256
 	sourceDepthLimit   = 8
 	sourceByteLimit    = 512 << 10
-	sourceTimeLimit    = 2 * time.Minute
 )
+
+var sourceTimeLimit = 2 * time.Minute
 
 var errSourceIntegrity = errors.New("GitHub source integrity mismatch")
 var errSourceUnavailable = errors.New("source unavailable or acquisition limit reached")
@@ -188,11 +189,14 @@ func (r *sourceReader) blob(e treeEntry, budget int) (string, error) {
 
 // ReadContext reads complete files at the sealed fork head, never at a branch.
 // maxBytes limits content bytes, not serialized metadata; callers must bound the
-// complete serialized review separately. All acquisition limits produce gaps;
-// malformed identities, paths or object integrity mismatches fail closed.
+// complete serialized review separately. Source budgets and traversal limits
+// produce gaps; acquisition deadline/cancellation and integrity failures return errors.
 func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (SourceContext, error) {
 	if !validSnapshot(s) {
 		return SourceContext{}, errors.New("invalid or modified GitHub snapshot")
+	}
+	if err := ctx.Err(); err != nil {
+		return SourceContext{}, err
 	}
 	changed, deleted, err := changedSourcePaths(s.Diff)
 	if err != nil {
@@ -220,9 +224,9 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 	if maxBytes > sourceByteLimit {
 		maxBytes = sourceByteLimit
 	}
-	ctx, cancel := context.WithTimeout(ctx, sourceTimeLimit)
+	acquisitionCtx, cancel := context.WithTimeout(ctx, sourceTimeLimit)
 	defer cancel()
-	r := sourceReader{client: c, ctx: ctx, repo: out.Repository, trees: map[string]map[string]treeEntry{}}
+	r := sourceReader{client: c, ctx: acquisitionCtx, repo: out.Repository, trees: map[string]map[string]treeEntry{}}
 	var commit struct {
 		SHA  string `json:"sha"`
 		Tree struct {
@@ -232,6 +236,9 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 	if err = r.get("commits", s.Head, metadataLimit, &commit); err != nil {
 		if errors.Is(err, errSourceIntegrity) {
 			return SourceContext{}, err
+		}
+		if acquisitionErr := acquisitionCtx.Err(); acquisitionErr != nil {
+			return SourceContext{}, acquisitionErr
 		}
 		gap("", "pinned commit unavailable")
 		return out, nil
@@ -251,6 +258,9 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 	seen := map[string]bool{}
 	used := 0
 	for len(queue) > 0 {
+		if acquisitionErr := acquisitionCtx.Err(); acquisitionErr != nil {
+			return SourceContext{}, acquisitionErr
+		}
 		item := queue[0]
 		queue = queue[1:]
 		if seen[item.p] {
@@ -271,6 +281,9 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 			e, ok, lookupErr := r.lookup(commit.Tree.SHA, candidate)
 			if errors.Is(lookupErr, errSourceIntegrity) {
 				return SourceContext{}, lookupErr
+			}
+			if acquisitionErr := acquisitionCtx.Err(); acquisitionErr != nil {
+				return SourceContext{}, acquisitionErr
 			}
 			if lookupErr != nil {
 				break
@@ -295,6 +308,9 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 		content, readErr := r.blob(entry, maxBytes-used)
 		if errors.Is(readErr, errSourceIntegrity) {
 			return SourceContext{}, readErr
+		}
+		if acquisitionErr := acquisitionCtx.Err(); acquisitionErr != nil {
+			return SourceContext{}, acquisitionErr
 		}
 		if readErr != nil {
 			gap(resolved, "complete source unavailable, non-text or over budget")
@@ -329,6 +345,9 @@ func (c Client) ReadContext(ctx context.Context, s Snapshot, maxBytes int) (Sour
 			}
 			queue = append(queue, pending{p: p, depth: item.depth + 1, dependency: true})
 		}
+	}
+	if acquisitionErr := acquisitionCtx.Err(); acquisitionErr != nil {
+		return SourceContext{}, acquisitionErr
 	}
 	sort.Slice(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
 	sort.Slice(out.Gaps, func(i, j int) bool {
