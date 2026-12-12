@@ -18,7 +18,10 @@ func TestRenderPromptProcess(t *testing.T) {
 		return
 	}
 	data, err := io.ReadAll(os.Stdin)
-	var input struct{ Role, Instructions string }
+	var input struct {
+		Role, Instructions string
+		Candidate          struct{ Spec string }
+	}
 	if err != nil || json.Unmarshal(data, &input) != nil {
 		os.Exit(2)
 	}
@@ -37,6 +40,17 @@ func TestRenderPromptProcess(t *testing.T) {
 	} {
 		if !strings.Contains(input.Instructions, text) {
 			os.Exit(2)
+		}
+	}
+	if strings.TrimSpace(input.Candidate.Spec) == "" {
+		for _, text := range []string{
+			"Nenhuma especificação de negócio foi fornecida.",
+			"Somente o juiz pode usar needs_review ou blocked como veredito final",
+			"A falta de critérios exige que o juiz use needs_review",
+		} {
+			if !strings.Contains(input.Instructions, text) {
+				os.Exit(2)
+			}
 		}
 	}
 	if input.Role == "judge" {
@@ -70,5 +84,15 @@ func TestRenderPromptS1S5S6(t *testing.T) {
 	}, runners)
 	if err != nil || report.Verdict != "approved" || len(report.Reviews) != 4 {
 		t.Fatalf("localized bounded prompts: report=%+v, err=%v", report, err)
+	}
+}
+
+func TestRenderPartialPromptPreservesSpecialistStatusContract(t *testing.T) {
+	runners := fixtureRunners(t, trust.ProviderClaudeCode, "TestRenderPromptProcess", "localized")
+	report, err := council.RunPartial(context.Background(), council.Candidate{
+		Mode: "greenfield", Diff: "candidate patch",
+	}, runners)
+	if err != nil || len(report.Reviews) != 4 {
+		t.Fatalf("partial bounded prompts: report=%+v, err=%v", report, err)
 	}
 }
