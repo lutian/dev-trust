@@ -18,10 +18,43 @@ func RenderReport(report Report) string {
 // RenderComment formats a complete review for a visually concise PR comment.
 // Specialist evidence is collapsed, never shortened or omitted.
 func RenderComment(report Report) string {
+	var gaps, compactGaps, steps, compactSteps []string
+	for _, review := range report.Reviews {
+		if review.Status != "incomplete" || review.Limitations == "" {
+			continue
+		}
+		role := reportLabel(review.Role)
+		gaps = append(gaps, fmt.Sprintf("Revisão de %s incompleta: %s", role, review.Limitations))
+		compactGaps = append(compactGaps, fmt.Sprintf("Revisão de %s incompleta; a limitação completa está em Análise dos especialistas.", role))
+		steps = append(steps, fmt.Sprintf("Resolva a limitação da revisão de %s e execute a validação novamente: %s", role, review.Limitations))
+		compactSteps = append(compactSteps, fmt.Sprintf("Resolva a limitação da revisão de %s detalhada em Análise dos especialistas e execute a validação novamente.", role))
+	}
+	if len(gaps) > 0 {
+		gapSuffix := "\n" + strings.Join(gaps, "\n")
+		if strings.HasSuffix(report.Summary, gapSuffix) {
+			report.Summary = strings.TrimSuffix(report.Summary, gapSuffix) + "\n" + strings.Join(compactGaps, "\n")
+		}
+		if len(report.SuggestedChanges) >= len(steps) {
+			start := len(report.SuggestedChanges) - len(steps)
+			matchesGeneratedSteps := true
+			for i, step := range steps {
+				if report.SuggestedChanges[start+i] != step {
+					matchesGeneratedSteps = false
+					break
+				}
+			}
+			if matchesGeneratedSteps {
+				changes := make([]string, 0, len(report.SuggestedChanges))
+				changes = append(changes, report.SuggestedChanges[:start]...)
+				changes = append(changes, compactSteps...)
+				report.SuggestedChanges = changes
+			}
+		}
+	}
 	return renderReport(report, true)
 }
 
-func renderReport(report Report, collapseSpecialists bool) string {
+func renderReport(report Report, compactComment bool) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "## Veredito: %s\n", reportLabel(report.Verdict))
 	if report.Summary != "" {
@@ -35,7 +68,11 @@ func renderReport(report Report, collapseSpecialists bool) string {
 		{"Recomendações", report.Recommendations},
 		{"Próximos passos", report.SuggestedChanges},
 	} {
-		fmt.Fprintf(&out, "\n### %s\n\n", section.title)
+		if compactComment {
+			fmt.Fprintf(&out, "\n### %s\n", section.title)
+		} else {
+			fmt.Fprintf(&out, "\n### %s\n\n", section.title)
+		}
 		if len(section.items) == 0 {
 			out.WriteString("Nenhum informado.\n")
 		}
@@ -44,7 +81,7 @@ func renderReport(report Report, collapseSpecialists bool) string {
 			fmt.Fprintf(&out, "- %s\n", text)
 		}
 	}
-	if collapseSpecialists {
+	if compactComment {
 		out.WriteString("\n<details>\n<summary>Análise completa dos especialistas</summary>\n")
 	}
 	out.WriteString("\n### Análise dos especialistas\n")
@@ -54,17 +91,26 @@ func renderReport(report Report, collapseSpecialists bool) string {
 	for _, review := range report.Reviews {
 		fmt.Fprintf(&out, "\n#### %s — %s\n", reportLabel(review.Role), reportLabel(review.Status))
 		if review.Limitations != "" {
-			fmt.Fprintf(&out, "\n**Limitações:**\n\n%s\n", reportText(review.Limitations))
+			if compactComment {
+				fmt.Fprintf(&out, "\n**Limitações:** %s\n", reportText(review.Limitations))
+			} else {
+				fmt.Fprintf(&out, "\n**Limitações:**\n\n%s\n", reportText(review.Limitations))
+			}
 		}
 		if len(review.Findings) == 0 {
 			out.WriteString("\nNenhum achado informado.\n")
 		}
 		for i, finding := range review.Findings {
-			fmt.Fprintf(&out, "\n**Achado %d — %s**\n\n**Local:** %s\n\n**Evidência e impacto:**\n\n%s\n\n**Correção recomendada:**\n\n%s\n",
-				i+1, reportLabel(finding.Class), reportText(finding.Location), reportText(finding.Detail), reportText(finding.Remediation))
+			if compactComment {
+				fmt.Fprintf(&out, "\n**Achado %d — %s** | **Local:** %s | **Evidência e impacto:** %s | **Correção recomendada:** %s\n",
+					i+1, reportLabel(finding.Class), reportText(finding.Location), reportText(finding.Detail), reportText(finding.Remediation))
+			} else {
+				fmt.Fprintf(&out, "\n**Achado %d — %s**\n\n**Local:** %s\n\n**Evidência e impacto:**\n\n%s\n\n**Correção recomendada:**\n\n%s\n",
+					i+1, reportLabel(finding.Class), reportText(finding.Location), reportText(finding.Detail), reportText(finding.Remediation))
+			}
 		}
 	}
-	if collapseSpecialists {
+	if compactComment {
 		out.WriteString("\n</details>\n")
 	}
 	return out.String()

@@ -6,7 +6,70 @@ import (
 	"testing"
 
 	"github.com/lutian/dev-trust/internal/council"
+	"github.com/lutian/dev-trust/internal/githubpr"
 )
+
+func TestRenderCommentCompactsOnlyEngineGeneratedPartialEvidence(t *testing.T) {
+	securityLimit := strings.Repeat("security evidence ", 500) + "SECURITYLIMITATIONEND"
+	architectureLimit := strings.Repeat("architecture gap ", 400) + "ARCHITECTURELIMITATIONEND"
+	securityGap := "Revisão de Segurança incompleta: " + securityLimit
+	architectureGap := "Revisão de Arquitetura incompleta: " + architectureLimit
+	securityStep := "Resolva a limitação da revisão de Segurança e execute a validação novamente: " + securityLimit
+	architectureStep := "Resolva a limitação da revisão de Arquitetura e execute a validação novamente: " + architectureLimit
+	report := council.Report{
+		Verdict: "blocked",
+		Summary: "Judge rationale. Original judge note: " + securityGap + "\n" + securityGap + "\n" + architectureGap,
+		Blockers: []string{"JUDGEBLOCKER"}, Recommendations: []string{"JUDGERECOMMENDATION"},
+		SuggestedChanges: []string{"JUDGEVALIDATIONSTEP", securityStep, securityStep, architectureStep},
+		Reviews: []council.Review{
+			{Role: "security", Status: "incomplete", Limitations: securityLimit, Findings: []council.Finding{{
+				Class: "high", Location: "authlocation1", Detail: "SECURITYFINDINGDETAIL", Remediation: "SECURITYFINDINGFIX",
+			}}},
+			{Role: "architecture", Status: "incomplete", Limitations: architectureLimit, Findings: []council.Finding{{
+				Class: "high", Location: "architecturelocation2", Detail: "ARCHITECTUREFINDINGDETAIL", Remediation: "ARCHITECTUREFINDINGFIX",
+			}}},
+		},
+	}
+	before := fmt.Sprintf("%#v", report)
+	comment := council.RenderComment(report)
+	full := council.RenderReport(report)
+	identity := "\nHEAD analisado: " + strings.Repeat("a", 40) + "\n\nBase analisada: " + strings.Repeat("b", 40) + "\n"
+	commentSuffix := identity + "\nRevisão informativa; não é uma decisão de merge nem uma revisão formal do GitHub.\n"
+	if len(full+commentSuffix) <= githubpr.MaxCommentBytes {
+		t.Fatalf("fixture must exceed the comment limit before compaction: %d bytes", len(full+commentSuffix))
+	}
+	if len(comment+commentSuffix) > githubpr.MaxCommentBytes {
+		t.Fatalf("complete compact comment exceeds the limit: %d bytes", len(comment+commentSuffix))
+	}
+	for _, text := range []string{
+		"Judge rationale.", "JUDGEBLOCKER", "JUDGERECOMMENDATION", "JUDGEVALIDATIONSTEP",
+		"Revisão de Segurança incompleta; a limitação completa está em Análise dos especialistas.",
+		"Revisão de Arquitetura incompleta; a limitação completa está em Análise dos especialistas.",
+		"Resolva a limitação da revisão de Segurança detalhada em Análise dos especialistas e execute a validação novamente.",
+		"Resolva a limitação da revisão de Arquitetura detalhada em Análise dos especialistas e execute a validação novamente.",
+		"SECURITYLIMITATIONEND", "ARCHITECTURELIMITATIONEND", "SECURITYFINDINGDETAIL", "SECURITYFINDINGFIX",
+		"ARCHITECTUREFINDINGDETAIL", "ARCHITECTUREFINDINGFIX", "authlocation1", "architecturelocation2",
+	} {
+		if !strings.Contains(comment, text) {
+			t.Fatalf("compact comment omitted %q", text)
+		}
+	}
+	if got := strings.Count(comment, securityLimit); got != 3 {
+		t.Fatalf("security limitation occurrences = %d, want judge summary + judge step + reviewer limitation (3)", got)
+	}
+	if got := strings.Count(comment, architectureLimit); got != 1 {
+		t.Fatalf("architecture limitation occurrences = %d, want reviewer limitation only (1)", got)
+	}
+	if strings.Count(comment, securityGap) != 1 || strings.Count(comment, securityStep) != 1 {
+		t.Fatal("judge-authored text matching an engine-generated suffix was not preserved")
+	}
+	if strings.Count(full, securityLimit) != 5 || strings.Count(full, architectureLimit) != 3 {
+		t.Fatal("expanded terminal report must retain all original repeated fields")
+	}
+	if before != fmt.Sprintf("%#v", report) {
+		t.Fatal("render mutated report")
+	}
+}
 
 func TestRenderCommentS6(t *testing.T) {
 	const sentinel = "FIMDOSACHADOSçã"
@@ -52,8 +115,11 @@ func TestRenderCommentS6(t *testing.T) {
 			t.Fatalf("missing real status %q", status)
 		}
 	}
-	expanded := strings.ReplaceAll(strings.ReplaceAll(got, open, ""), close, "")
-	if full := council.RenderReport(report); expanded != full || strings.Contains(full, "<details>") {
-		t.Fatal("comment and terminal must share all content, with terminal specialists expanded")
+	full := council.RenderReport(report)
+	if strings.Contains(full, "<details>") {
+		t.Fatal("terminal specialists must stay expanded")
+	}
+	if !strings.Contains(full, "\n\n**Local:**") || strings.Contains(got, "\n\n**Local:**") {
+		t.Fatal("terminal findings must remain expanded while comment findings use compact formatting")
 	}
 }
