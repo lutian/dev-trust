@@ -10,6 +10,8 @@ import (
 const (
 	assistantLocationPrefix      = "app/Service/Assistant/"
 	fieldAssistantLocationPrefix = assistantLocationPrefix + "field/"
+	assistantLocationAlias       = "A/"
+	fieldAssistantLocationAlias  = "F/"
 )
 
 var reportTerminalSequence = regexp.MustCompile(`(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{009d})[^\x07\x1b\x{009c}]*(?:\x07|\x1b\\|\x{009c})|\x1b[@-_]`)
@@ -61,10 +63,10 @@ func RenderComment(report Report) string {
 
 func compactCommentLocation(location string) (string, string) {
 	if strings.HasPrefix(location, fieldAssistantLocationPrefix) {
-		return "F/" + strings.TrimPrefix(location, fieldAssistantLocationPrefix), "F"
+		return fieldAssistantLocationAlias + strings.TrimPrefix(location, fieldAssistantLocationPrefix), "F"
 	}
 	if strings.HasPrefix(location, assistantLocationPrefix) {
-		return "A/" + strings.TrimPrefix(location, assistantLocationPrefix), "A"
+		return assistantLocationAlias + strings.TrimPrefix(location, assistantLocationPrefix), "A"
 	}
 	return location, ""
 }
@@ -72,13 +74,19 @@ func compactCommentLocation(location string) (string, string) {
 func renderReport(report Report, compactComment bool) string {
 	usesAssistantAlias, usesFieldAlias := false, false
 	if compactComment {
+		var hasAssistantPath, hasFieldPath, hasLiteralAssistantAlias, hasLiteralFieldAlias bool
 		for _, review := range report.Reviews {
 			for _, finding := range review.Findings {
-				_, alias := compactCommentLocation(finding.Location)
-				usesAssistantAlias = usesAssistantAlias || alias == "A"
-				usesFieldAlias = usesFieldAlias || alias == "F"
+				location := finding.Location
+				_, alias := compactCommentLocation(location)
+				hasAssistantPath = hasAssistantPath || alias == "A"
+				hasFieldPath = hasFieldPath || alias == "F"
+				hasLiteralAssistantAlias = hasLiteralAssistantAlias || strings.HasPrefix(location, assistantLocationAlias)
+				hasLiteralFieldAlias = hasLiteralFieldAlias || strings.HasPrefix(location, fieldAssistantLocationAlias)
 			}
 		}
+		usesAssistantAlias = hasAssistantPath && !hasLiteralAssistantAlias
+		usesFieldAlias = hasFieldPath && !hasLiteralFieldAlias
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "## Veredito: %s\n", reportLabel(report.Verdict))
@@ -113,10 +121,10 @@ func renderReport(report Report, compactComment bool) string {
 	if compactComment && (usesAssistantAlias || usesFieldAlias) {
 		var aliases []string
 		if usesAssistantAlias {
-			aliases = append(aliases, "A/ = "+assistantLocationPrefix)
+			aliases = append(aliases, assistantLocationAlias+" = "+assistantLocationPrefix)
 		}
 		if usesFieldAlias {
-			aliases = append(aliases, "F/ = "+fieldAssistantLocationPrefix)
+			aliases = append(aliases, fieldAssistantLocationAlias+" = "+fieldAssistantLocationPrefix)
 		}
 		fmt.Fprintf(&out, "\n**Caminhos abreviados:** %s.\n", strings.Join(aliases, "; "))
 	}
@@ -137,7 +145,11 @@ func renderReport(report Report, compactComment bool) string {
 		}
 		for i, finding := range review.Findings {
 			if compactComment {
-				location, _ := compactCommentLocation(finding.Location)
+				location := finding.Location
+				candidate, alias := compactCommentLocation(location)
+				if (alias == "A" && usesAssistantAlias) || (alias == "F" && usesFieldAlias) {
+					location = candidate
+				}
 				fmt.Fprintf(&out, "\n**#%d · %s · Local:** %s\n**Evidência/impacto:** %s\n**Correção:** %s\n",
 					i+1, reportLabel(finding.Class), reportText(location), reportText(finding.Detail), reportText(finding.Remediation))
 			} else {

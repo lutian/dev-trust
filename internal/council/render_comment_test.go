@@ -118,6 +118,45 @@ func TestRenderCommentUsesReversibleLocationAliasesAndCompactFields(t *testing.T
 	}
 }
 
+func TestRenderCommentKeepsLiteralAliasLocationsDistinct(t *testing.T) {
+	for _, tc := range []struct {
+		name, fullLocation, literalLocation, retainedFullLocation, retainedAlias, usedLegend, disabledLegend string
+	}{
+		{
+			"assistant", "app/Service/Assistant/file:1", "A/file:1",
+			"app/Service/Assistant/field/other:2", "F/other:2",
+			"F/ = app/Service/Assistant/field/", "A/ = app/Service/Assistant/",
+		},
+		{
+			"field", "app/Service/Assistant/field/file:1", "F/file:1",
+			"app/Service/Assistant/other:2", "A/other:2",
+			"A/ = app/Service/Assistant/", "F/ = app/Service/Assistant/field/",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := council.Report{
+				Verdict: "blocked",
+				Reviews: []council.Review{{Role: "security", Status: "complete", Findings: []council.Finding{
+					{Class: "high", Location: tc.fullLocation, Detail: "first evidence", Remediation: "first fix"},
+					{Class: "high", Location: tc.literalLocation, Detail: "second evidence", Remediation: "second fix"},
+					{Class: "medium", Location: tc.retainedFullLocation, Detail: "third evidence", Remediation: "third fix"},
+				}}},
+			}
+			comment := council.RenderComment(report)
+			first := fmt.Sprintf("**#1 · Gravidade alta · Local:** %s", tc.fullLocation)
+			second := fmt.Sprintf("**#2 · Gravidade alta · Local:** %s", tc.literalLocation)
+			third := fmt.Sprintf("**#3 · Gravidade média · Local:** %s", tc.retainedAlias)
+			firstAt, secondAt, thirdAt := strings.Index(comment, first), strings.Index(comment, second), strings.Index(comment, third)
+			if firstAt < 0 || secondAt < 0 || thirdAt < 0 || firstAt >= secondAt || secondAt >= thirdAt {
+				t.Fatalf("locations were not preserved in order: first=%q second=%q third=%q\n%s", first, second, third, comment)
+			}
+			if !strings.Contains(comment, "**Caminhos abreviados:** "+tc.usedLegend+".") || strings.Contains(comment, tc.disabledLegend) {
+				t.Fatalf("only the unambiguous alias should be emitted: want %q and not %q\n%s", tc.usedLegend, tc.disabledLegend, comment)
+			}
+		})
+	}
+}
+
 func TestRenderCommentS6(t *testing.T) {
 	const sentinel = "FIMDOSACHADOSçã"
 	report := council.Report{
