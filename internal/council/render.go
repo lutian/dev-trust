@@ -7,6 +7,11 @@ import (
 	"unicode"
 )
 
+const (
+	assistantLocationPrefix      = "app/Service/Assistant/"
+	fieldAssistantLocationPrefix = assistantLocationPrefix + "field/"
+)
+
 var reportTerminalSequence = regexp.MustCompile(`(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{009d})[^\x07\x1b\x{009c}]*(?:\x07|\x1b\\|\x{009c})|\x1b[@-_]`)
 
 // RenderReport formats the complete Council decision for display and publication.
@@ -54,7 +59,27 @@ func RenderComment(report Report) string {
 	return renderReport(report, true)
 }
 
+func compactCommentLocation(location string) (string, string) {
+	if strings.HasPrefix(location, fieldAssistantLocationPrefix) {
+		return "F/" + strings.TrimPrefix(location, fieldAssistantLocationPrefix), "F"
+	}
+	if strings.HasPrefix(location, assistantLocationPrefix) {
+		return "A/" + strings.TrimPrefix(location, assistantLocationPrefix), "A"
+	}
+	return location, ""
+}
+
 func renderReport(report Report, compactComment bool) string {
+	usesAssistantAlias, usesFieldAlias := false, false
+	if compactComment {
+		for _, review := range report.Reviews {
+			for _, finding := range review.Findings {
+				_, alias := compactCommentLocation(finding.Location)
+				usesAssistantAlias = usesAssistantAlias || alias == "A"
+				usesFieldAlias = usesFieldAlias || alias == "F"
+			}
+		}
+	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "## Veredito: %s\n", reportLabel(report.Verdict))
 	if report.Summary != "" {
@@ -85,6 +110,16 @@ func renderReport(report Report, compactComment bool) string {
 		out.WriteString("\n<details>\n<summary>Análise completa dos especialistas</summary>\n")
 	}
 	out.WriteString("\n### Análise dos especialistas\n")
+	if compactComment && (usesAssistantAlias || usesFieldAlias) {
+		var aliases []string
+		if usesAssistantAlias {
+			aliases = append(aliases, "A/ = "+assistantLocationPrefix)
+		}
+		if usesFieldAlias {
+			aliases = append(aliases, "F/ = "+fieldAssistantLocationPrefix)
+		}
+		fmt.Fprintf(&out, "\n**Caminhos abreviados:** %s.\n", strings.Join(aliases, "; "))
+	}
 	if len(report.Reviews) == 0 {
 		out.WriteString("\nNenhuma análise de especialista informada.\n")
 	}
@@ -102,8 +137,9 @@ func renderReport(report Report, compactComment bool) string {
 		}
 		for i, finding := range review.Findings {
 			if compactComment {
-				fmt.Fprintf(&out, "\n**Achado %d — %s** | **Local:** %s | **Evidência e impacto:** %s | **Correção recomendada:** %s\n",
-					i+1, reportLabel(finding.Class), reportText(finding.Location), reportText(finding.Detail), reportText(finding.Remediation))
+				location, _ := compactCommentLocation(finding.Location)
+				fmt.Fprintf(&out, "\n**#%d · %s · Local:** %s\n**Evidência/impacto:** %s\n**Correção:** %s\n",
+					i+1, reportLabel(finding.Class), reportText(location), reportText(finding.Detail), reportText(finding.Remediation))
 			} else {
 				fmt.Fprintf(&out, "\n**Achado %d — %s**\n\n**Local:** %s\n\n**Evidência e impacto:**\n\n%s\n\n**Correção recomendada:**\n\n%s\n",
 					i+1, reportLabel(finding.Class), reportText(finding.Location), reportText(finding.Detail), reportText(finding.Remediation))

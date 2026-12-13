@@ -71,6 +71,53 @@ func TestRenderCommentCompactsOnlyEngineGeneratedPartialEvidence(t *testing.T) {
 	}
 }
 
+func TestRenderCommentUsesReversibleLocationAliasesAndCompactFields(t *testing.T) {
+	report := council.Report{
+		Verdict: "blocked", Summary: "A validação falhou.",
+		Blockers: []string{"JUDGEBLOCKER"}, Recommendations: []string{"JUDGERECOMMENDATION"},
+		SuggestedChanges: []string{"JUDGEVALIDATION"},
+		Reviews: []council.Review{{Role: "security", Status: "complete", Findings: []council.Finding{
+			{Class: "high", Location: "app/Service/Assistant/field/fieldBackend:42", Detail: "primeira linha\n- lista\n> citação\n```fence\nKeep app/Service/Assistant/field/keep as literal evidence", Remediation: "aplicar validação"},
+			{Class: "medium", Location: "app/Service/Assistant/AssistantActionService:18", Detail: "segunda evidência", Remediation: "segunda correção"},
+			{Class: "low", Location: "app/Service/Assistantish/other:7", Detail: "prefixo diferente", Remediation: "manter completo"},
+		}}},
+	}
+	for i := 0; i < 12; i++ {
+		report.Reviews[0].Findings = append(report.Reviews[0].Findings, council.Finding{
+			Class: "low", Location: fmt.Sprintf("app/Service/Assistant/field/extra%d:1", i+1),
+			Detail: fmt.Sprintf("extra evidence %d", i+1), Remediation: fmt.Sprintf("extra remediation %d", i+1),
+		})
+	}
+	before := fmt.Sprintf("%#v", report)
+	comment := council.RenderComment(report)
+	terminal := council.RenderReport(report)
+	for _, text := range []string{
+		"**Caminhos abreviados:** A/ = app/Service/Assistant/; F/ = app/Service/Assistant/field/.",
+		"**#1 · Gravidade alta · Local:** F/fieldBackend:42",
+		"**Evidência/impacto:** primeira linha\n\\- lista\n&gt; citação\n\\`\\`\\`fence\nKeep app/Service/Assistant/field/keep as literal evidence",
+		"**Correção:** aplicar validação",
+		"**#2 · Gravidade média · Local:** A/AssistantActionService:18",
+		"**#3 · Gravidade baixa · Local:** app/Service/Assistantish/other:7",
+		"JUDGEBLOCKER", "JUDGERECOMMENDATION", "JUDGEVALIDATION", "extra evidence 12", "extra remediation 12",
+	} {
+		if !strings.Contains(comment, text) {
+			t.Fatalf("compact comment omitted or misformatted %q", text)
+		}
+	}
+	if strings.Contains(comment, "app/Service/Assistant/field/fieldBackend:42") || strings.Contains(comment, "app/Service/Assistant/AssistantActionService:18") {
+		t.Fatal("comment did not replace only the exact location prefixes with aliases")
+	}
+	if !strings.Contains(terminal, "app/Service/Assistant/field/fieldBackend:42") || !strings.Contains(terminal, "app/Service/Assistant/AssistantActionService:18") || strings.Contains(terminal, "F/fieldBackend:42") {
+		t.Fatal("terminal report must retain full, unaliased locations")
+	}
+	if len(comment) >= len(terminal) {
+		t.Fatalf("comment layout is not smaller than terminal output: comment=%d terminal=%d", len(comment), len(terminal))
+	}
+	if before != fmt.Sprintf("%#v", report) {
+		t.Fatal("render mutated report")
+	}
+}
+
 func TestRenderCommentS6(t *testing.T) {
 	const sentinel = "FIMDOSACHADOSçã"
 	report := council.Report{
