@@ -49,9 +49,13 @@ func NewRunners(provider trust.EvalProvider) (Runners, error) {
 	return Runners{provider, executable, settings.Models}, nil
 }
 
+func (r Runners) model(role string) string {
+	index := map[string]int{"security": 0, "performance": 1, "architecture": 2, "business": 0, "judge": 2}[role]
+	return r.models[index]
+}
+
 func (r Runners) argv(input request, dir string, data []byte) ([]string, error) {
-	index := map[string]int{"security": 0, "performance": 1, "architecture": 2, "business": 0, "judge": 2}[input.Role]
-	model := r.models[index]
+	model := r.model(input.Role)
 	switch r.provider {
 	case trust.ProviderClaudeCode:
 		return []string{"--print", "--output-format", "json", "--model", model, "--tools", "", "--permission-mode", "dontAsk", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--safe-mode", "--disable-slash-commands", "--no-session-persistence"}, nil

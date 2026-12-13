@@ -167,12 +167,12 @@ func TestProviderProcess(t *testing.T) {
 	}
 	fmt.Fprintln(f, req.Role+" "+value("--model")+" "+cwd)
 	f.Close()
-	inner := `{"status":"complete","findings":[]}`
+	inner := `{"score":7,"status":"complete","findings":[]}`
 	if req.Role == "judge" {
 		if len(req.Reviews) != 4 {
 			fail()
 		}
-		inner = `{"verdict":"approved","summary":"Defensive review complete","blockers":[],"recommendations":[],"suggested_changes":[]}`
+		inner = `{"score":8,"verdict":"approved","summary":"Defensive review complete","blockers":[],"recommendations":[],"suggested_changes":[]}`
 	}
 	switch scenario {
 	case "stderr":

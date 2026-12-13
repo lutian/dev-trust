@@ -141,17 +141,20 @@ func TestCouncilRemoteProcess(t *testing.T) {
 		if os.Getenv("REMOTE_INJECT") == "yes" {
 			summary = remoteInjection + strings.Repeat("x", 1000)
 		}
-		councilProviderObject(provider, map[string]any{"verdict": verdict, "summary": summary, "blockers": blockers, "recommendations": []string{"Improve tests"}, "suggested_changes": []string{"Simplify branch"}})
-	} else if os.Getenv("REMOTE_COVERAGE") == "yes" {
+		councilProviderObject(provider, map[string]any{"verdict": verdict, "score": 10, "summary": summary, "blockers": blockers, "recommendations": []string{"Improve tests"}, "suggested_changes": []string{"Simplify branch"}})
+		os.Exit(0)
+	}
+	score := map[string]int{"security": 0, "performance": 3, "architecture": 4, "business": 5}[req.Role]
+	if os.Getenv("REMOTE_COVERAGE") == "yes" {
 		class := map[string]string{"security": "high", "performance": "medium", "architecture": "optional_improvement", "business": "ambiguity"}[req.Role]
 		long := strings.Repeat("\U0001f600", 1000)
-		councilProviderObject(provider, map[string]any{"status": "incomplete", "limitations": req.Role + " coverage missing " + long, "findings": []map[string]string{{"class": class, "location": "a.\u200btxt:1" + long, "detail": "Observed issue " + long, "remediation": "Validate contract " + long}}})
+		councilProviderObject(provider, map[string]any{"status": "incomplete", "score": score, "limitations": req.Role + " coverage missing " + long, "findings": []map[string]string{{"class": class, "location": "a.\u200btxt:1" + long, "detail": "Observed issue " + long, "remediation": "Validate contract " + long}}})
 	} else if req.Role == "security" && os.Getenv("REMOTE_INCOMPLETE") == "yes" {
-		councilProviderReply(provider, `{"status":"incomplete","findings":[],"limitations":"The patch does not include the authorization contract; verify it before merging."}`)
+		councilProviderReply(provider, `{"score":0,"status":"incomplete","findings":[],"limitations":"The patch does not include the authorization contract; verify it before merging."}`)
 	} else if req.Role == "business" && os.Getenv("REMOTE_REQUIREMENT") == "yes" {
-		councilProviderReply(provider, `{"status":"complete","findings":[{"class":"requirement_failure","location":"a.txt:1","detail":"Missing required behavior","remediation":"Implement it"}]}`)
+		councilProviderReply(provider, `{"score":5,"status":"complete","findings":[{"class":"requirement_failure","location":"a.txt:1","detail":"Missing required behavior","remediation":"Implement it"}]}`)
 	} else {
-		councilProviderReply(provider, `{"status":"complete","findings":[]}`)
+		councilProviderReply(provider, fmt.Sprintf(`{"score":%d,"status":"complete","findings":[]}`, score))
 	}
 	os.Exit(0)
 }
@@ -212,8 +215,19 @@ func TestCouncilRemotePublishesReasonedNonApproval(t *testing.T) {
 	if b, err := os.ReadFile(models); err != nil || string(b) != "security\nperformance\narchitecture\nbusiness\njudge\n" {
 		t.Fatalf("model roles=%q: %v", b, err)
 	}
-	if b, err := os.ReadFile(post); err != nil || !strings.Contains(string(b), "Veredito: Precisa de revisão") || !strings.Contains(string(b), limitation) {
-		t.Fatalf("comment=%q: %v", b, err)
+	body, readErr := os.ReadFile(post)
+	if readErr != nil || !strings.Contains(string(body), "Veredito: Precisa de revisão") || !strings.Contains(string(body), limitation) {
+		t.Fatalf("comment=%q: %v", body, readErr)
+	}
+	var comment struct{ Body string }
+	if err := json.Unmarshal(body, &comment); err != nil {
+		t.Fatalf("invalid comment payload: %v", err)
+	}
+	want := councilScoreLine("claude-code", 0, 3, 4, 5, 10)
+	for _, report := range []string{out, comment.Body} {
+		if strings.Count(report, want) != 1 {
+			t.Errorf("missing model/score line %q in %q", want, report)
+		}
 	}
 	if b, err := os.ReadFile(calls); err != nil || strings.Count(string(b), `"POST"`) != 1 || !strings.Contains(string(b), "repos/acme/widget/issues/7/comments") {
 		t.Fatalf("unexpected GitHub calls=%q: %v", b, err)

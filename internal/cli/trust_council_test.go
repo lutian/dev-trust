@@ -89,7 +89,7 @@ func TestCLICouncilProcess(t *testing.T) {
 	} else if role == "judge" {
 		switch scenario {
 		case "blocked":
-			councilProviderReply(provider, `{"verdict":"blocked","summary":"No","blockers":["Fix"],"recommendations":[],"suggested_changes":[]}`)
+			councilProviderReply(provider, `{"score":8,"verdict":"blocked","summary":"No","blockers":["Fix"],"recommendations":[],"suggested_changes":[]}`)
 		case "report", "long-report":
 			summary := "Review\nsummary\x1b[31m\u202e"
 			recommendations := []string{"Keep\tchecking"}
@@ -100,16 +100,16 @@ func TestCLICouncilProcess(t *testing.T) {
 					recommendations[i] = summary
 				}
 			}
-			councilProviderObject(provider, map[string]any{"verdict": "approved_with_notes", "summary": summary, "blockers": []string{}, "recommendations": recommendations, "suggested_changes": []string{"Use\rcode"}})
+			councilProviderObject(provider, map[string]any{"verdict": "approved_with_notes", "score": 8, "summary": summary, "blockers": []string{}, "recommendations": recommendations, "suggested_changes": []string{"Use\rcode"}})
 		case "notes":
-			councilProviderReply(provider, `{"verdict":"approved_with_notes","summary":"OK","blockers":[],"recommendations":["Follow up"],"suggested_changes":[]}`)
+			councilProviderReply(provider, `{"score":8,"verdict":"approved_with_notes","summary":"OK","blockers":[],"recommendations":["Follow up"],"suggested_changes":[]}`)
 		default:
-			councilProviderReply(provider, `{"verdict":"approved","summary":"OK","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			councilProviderReply(provider, `{"score":8,"verdict":"approved","summary":"OK","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		}
 	} else if role == "security" && scenario == "incomplete" {
-		councilProviderReply(provider, `{"status":"incomplete","findings":[{"class":"high","location":"a.txt:1","detail":"Confirmed unsafe access","remediation":"Check authorization"}],"limitations":"Authorization contract unavailable; validate access before merging."}`)
+		councilProviderReply(provider, `{"score":7,"status":"incomplete","findings":[{"class":"high","location":"a.txt:1","detail":"Confirmed unsafe access","remediation":"Check authorization"}],"limitations":"Authorization contract unavailable; validate access before merging."}`)
 	} else {
-		councilProviderReply(provider, `{"status":"complete","findings":[]}`)
+		councilProviderReply(provider, `{"score":7,"status":"complete","findings":[]}`)
 	}
 	os.Exit(0)
 }
@@ -259,7 +259,7 @@ func TestCouncilProviderSelection(t *testing.T) {
 				if (mode == "local" && err != nil) || (mode == "remote" && (ExitCode(err) != 1 || err.Error() != "council: needs_review")) {
 					t.Fatalf("%q %v", out, err)
 				}
-				if mode == "local" && out != councilOKOutput {
+				if mode == "local" && out != councilOKOutputFor(tc.provider) {
 					t.Fatalf("%q", out)
 				}
 				if mode == "remote" && !strings.Contains(out, "## Veredito: Precisa de revisão\n") {
@@ -544,7 +544,16 @@ func TestCouncilUsageAndManualWhileDisabled(t *testing.T) {
 	}
 }
 
-const councilOKOutput = "## Veredito: Aprovado\n\nOK\n\n### Problemas bloqueantes\n\nNenhum informado.\n\n### Recomendações\n\nNenhum informado.\n\n### Próximos passos\n\nNenhum informado.\n\n### Análise dos especialistas\n\n#### Segurança — Revisão completa\n\nNenhum achado informado.\n\n#### Desempenho — Revisão completa\n\nNenhum achado informado.\n\n#### Arquitetura — Revisão completa\n\nNenhum achado informado.\n\n#### Regras de negócio — Revisão completa\n\nNenhum achado informado.\n"
+func councilScoreLine(provider string, security, performance, architecture, business, judge int) string {
+	settings, _ := (trust.EvalSettings{}).ForProvider(trust.EvalProvider(provider))
+	return fmt.Sprintf("Notas por modelo invocado: Segurança — `%s` %d/10 · Desempenho — `%s` %d/10 · Arquitetura — `%s` %d/10 · Regras de negócio — `%s` %d/10 · Juiz — `%s` %d/10", settings.Models[0], security, settings.Models[1], performance, settings.Models[2], architecture, settings.Models[0], business, settings.Models[2], judge)
+}
+
+var councilOKOutput = councilOKOutputFor("claude-code")
+
+func councilOKOutputFor(provider string) string {
+	return "## Veredito: Aprovado\n\n" + councilScoreLine(provider, 7, 7, 7, 7, 8) + "\n\nOK\n\n### Problemas bloqueantes\n\nNenhum informado.\n\n### Recomendações\n\nNenhum informado.\n\n### Próximos passos\n\nNenhum informado.\n\n### Análise dos especialistas\n\n#### Segurança — Revisão completa\n\nNenhum achado informado.\n\n#### Desempenho — Revisão completa\n\nNenhum achado informado.\n\n#### Arquitetura — Revisão completa\n\nNenhum achado informado.\n\n#### Regras de negócio — Revisão completa\n\nNenhum achado informado.\n"
+}
 
 func TestCouncilLocalReport(t *testing.T) {
 	for _, scenario := range []string{"ok", "blocked", "report", "long-report", "incomplete", "invalid", "drift"} {
@@ -607,7 +616,8 @@ func TestCouncilLocalReport(t *testing.T) {
 						t.Fatalf("output=%q", out)
 					}
 					if scenario == "blocked" {
-						if !strings.Contains(out, "## Veredito: Bloqueado\n\nNo") || !strings.Contains(out, "- Fix\n") || err.Error() != "council: blocked" {
+						want := "## Veredito: Bloqueado\n\n" + councilScoreLine("claude-code", 7, 7, 7, 7, 8) + "\n\nNo"
+						if !strings.Contains(out, want) || !strings.Contains(out, "- Fix\n") || err.Error() != "council: blocked" {
 							t.Fatalf("blocked: %q %v", out, err)
 						}
 					}

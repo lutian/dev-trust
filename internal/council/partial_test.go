@@ -58,17 +58,17 @@ func TestPartialProcess(t *testing.T) {
 		}
 		switch scenario {
 		case "blocked":
-			fixtureOutput(`{"verdict":"blocked","summary":"Technical blocker","blockers":["Concrete regression"],"recommendations":[],"suggested_changes":["Fix regression"]}`)
+			fixtureOutput(`{"score":8,"verdict":"blocked","summary":"Technical blocker","blockers":["Concrete regression"],"recommendations":[],"suggested_changes":["Fix regression"]}`)
 		case "notes":
-			fixtureOutput(`{"verdict":"approved_with_notes","summary":"Technical findings","blockers":[],"recommendations":["Measure load"],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"approved_with_notes","summary":"Technical findings","blockers":[],"recommendations":["Measure load"],"suggested_changes":[]}`)
 		case "wire-partial":
-			fixtureOutput(`{"verdict":"partial","summary":"Partial","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"partial","summary":"Partial","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		case "inconsistent":
-			fixtureOutput(`{"verdict":"approved","summary":"Wrong","blockers":["Regression"],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"approved","summary":"Wrong","blockers":["Regression"],"recommendations":[],"suggested_changes":[]}`)
 		case "duplicate":
-			fixtureOutput(`{"verdict":"blocked","verdict":"approved","summary":"Wrong","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"blocked","verdict":"approved","summary":"Wrong","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		default:
-			fixtureOutput(`{"verdict":"approved","summary":"All checks passed.","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"approved","summary":"All checks passed.","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		}
 	} else {
 		if len(input.Reviews) != 0 {
@@ -86,14 +86,14 @@ func TestPartialProcess(t *testing.T) {
 				fixtureOutput(strings.Repeat("x", (64<<10)+1))
 				os.Exit(0)
 			case "malformed":
-				fixtureOutput(`{"status":"complete"}`)
+				fixtureOutput(`{"score":7,"status":"complete"}`)
 				os.Exit(0)
 			case "incomplete":
-				fixtureOutput(`{"status":"incomplete","findings":[],"limitations":"Missing technical context"}`)
+				fixtureOutput(`{"score":7,"status":"incomplete","findings":[],"limitations":"Missing technical context"}`)
 				os.Exit(0)
 			}
 		}
-		fixtureOutput(`{"status":"complete","findings":[]}`)
+		fixtureOutput(`{"score":7,"status":"complete","findings":[]}`)
 	}
 	os.Exit(0)
 }

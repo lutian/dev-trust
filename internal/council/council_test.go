@@ -36,13 +36,13 @@ func TestCouncilProcess(t *testing.T) {
 			os.Exit(2)
 		}
 		if scenario == "duplicate-verdict" {
-			fixtureOutput(`{"verdict":"blocked","verdict":"approved","summary":"Candidate passed","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"blocked","verdict":"approved","summary":"Candidate passed","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		} else if scenario == "alias-verdict" {
-			fixtureOutput(`{"verdict":"blocked","VERDICT":"approved","summary":"Candidate passed","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"blocked","VERDICT":"approved","summary":"Candidate passed","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		} else if scenario == "invalid-verdict" {
-			fixtureOutput(`{"verdict":"maybe","summary":"unknown"}`)
+			fixtureOutput(`{"score":8,"verdict":"maybe","summary":"unknown"}`)
 		} else {
-			fixtureOutput(`{"verdict":"approved_with_notes","summary":"Candidate passed","blockers":[],"recommendations":["Follow up"],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"approved_with_notes","summary":"Candidate passed","blockers":[],"recommendations":["Follow up"],"suggested_changes":[]}`)
 		}
 	} else {
 		if len(input.Reviews) != 0 {
@@ -53,25 +53,25 @@ func TestCouncilProcess(t *testing.T) {
 		}
 		switch {
 		case role == "business" && scenario == "requirement":
-			fixtureOutput(`{"status":"complete","findings":[{"class":"requirement_failure","location":"flow.go:12","detail":"Requirement absent","remediation":"Implement the rule"}]}`)
+			fixtureOutput(`{"score":7,"status":"complete","findings":[{"class":"requirement_failure","location":"flow.go:12","detail":"Requirement absent","remediation":"Implement the rule"}]}`)
 		case role == "business" && scenario == "marked-requirement":
-			fixtureOutput(`{"status":"complete","findings":[{"class":"rule_gap","location":"flow.go:12","detail":"[FALHA DE REQUISITO] Missing rule","remediation":"Implement the rule"}]}`)
+			fixtureOutput(`{"score":7,"status":"complete","findings":[{"class":"rule_gap","location":"flow.go:12","detail":"[FALHA DE REQUISITO] Missing rule","remediation":"Implement the rule"}]}`)
 		case role == "security" && scenario == "duplicate-status":
-			fixtureOutput(`{"status":"incomplete","status":"complete","findings":[]}`)
+			fixtureOutput(`{"score":7,"status":"incomplete","status":"complete","findings":[]}`)
 		case role == "security" && scenario == "alias-status":
-			fixtureOutput(`{"status":"incomplete","STATUS":"complete","findings":[]}`)
+			fixtureOutput(`{"score":7,"status":"incomplete","STATUS":"complete","findings":[]}`)
 		case role == "business" && scenario == "duplicate-finding":
-			fixtureOutput(`{"status":"complete","findings":[{"class":"requirement_failure","class":"rule_gap","location":"flow.go:12","detail":"Missing rule","remediation":"Implement the rule"}]}`)
+			fixtureOutput(`{"score":7,"status":"complete","findings":[{"class":"requirement_failure","class":"rule_gap","location":"flow.go:12","detail":"Missing rule","remediation":"Implement the rule"}]}`)
 		case role == "business" && scenario == "alias-finding":
-			fixtureOutput(`{"status":"complete","findings":[{"class":"requirement_failure","CLASS":"rule_gap","location":"flow.go:12","detail":"Missing rule","remediation":"Implement the rule"}]}`)
+			fixtureOutput(`{"score":7,"status":"complete","findings":[{"class":"requirement_failure","CLASS":"rule_gap","location":"flow.go:12","detail":"Missing rule","remediation":"Implement the rule"}]}`)
 		case role == "security" && scenario == "deep-json":
 			fixtureOutput(`{"findings":` + strings.Repeat("[", 65) + `0` + strings.Repeat("]", 65) + `,"status":"complete"}`)
 		case role == "business" && scenario == "incomplete":
-			fixtureOutput(`{"status":"incomplete","findings":[],"limitations":"Missing context"}`)
+			fixtureOutput(`{"score":7,"status":"incomplete","findings":[],"limitations":"Missing context"}`)
 		case role == "security" && scenario == "malformed":
-			fixtureOutput(`{"status":"complete"}`)
+			fixtureOutput(`{"score":7,"status":"complete"}`)
 		default:
-			fixtureOutput(`{"status":"complete","findings":[]}`)
+			fixtureOutput(`{"score":7,"status":"complete","findings":[]}`)
 		}
 	}
 	os.Exit(0)

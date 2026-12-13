@@ -92,6 +92,14 @@ func renderReport(report Report, compactComment bool) string {
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "## Veredito: %s\n", reportLabel(report.Verdict))
+	if report.JudgeModel != "" {
+		// Model IDs come from the built-in provider settings, not reviewer prose.
+		out.WriteString("\nNotas por modelo invocado: ")
+		for _, review := range report.Reviews {
+			fmt.Fprintf(&out, "%s — `%s` %d/10 · ", reportLabel(review.Role), review.Model, review.Score)
+		}
+		fmt.Fprintf(&out, "Juiz — `%s` %d/10\n", report.JudgeModel, report.JudgeScore)
+	}
 	if report.Summary != "" {
 		fmt.Fprintf(&out, "\n%s\n", reportText(report.Summary))
 	}

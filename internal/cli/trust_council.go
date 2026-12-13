@@ -25,7 +25,8 @@ review the supplied evidence, including when business criteria are missing.
 needs_review means insufficient evidence, not approval; blocked means confirmed
 blocking problems. Both exit 1 and prevent the enabled local PR gate from creating
 a PR. Reports disclose coverage, limitations and available findings; Council does
-not run tests or invent test results or scores. --comment explicitly publishes one
+not run tests or invent results. Reports show invoked models and assessment scores
+out of 10, including the judge. --comment explicitly publishes one
 informational report to the same PR, including non-approval; without it no comment
 is posted. Reports are complete pt-BR Markdown; terminal evidence is expanded.\nPR source is pinned to HEAD, untrusted and limited to whole files within the\n512 KiB candidate budget. Material missing context prevents approval. A comment\nover 65,536 bytes is not posted; the full report remains in the terminal.\nSee README for evidence limits and provider/data policy.`
 

@@ -56,13 +56,13 @@ func TestNeedsReviewProcess(t *testing.T) {
 		}
 		switch scenario {
 		case "judge-needs", "incomplete-judge-needs":
-			fixtureOutput(`{"verdict":"needs_review","summary":"Missing runtime evidence","blockers":[],"recommendations":[],"suggested_changes":["Run the documented integration test"]}`)
+			fixtureOutput(`{"score":8,"verdict":"needs_review","summary":"Missing runtime evidence","blockers":[],"recommendations":[],"suggested_changes":["Run the documented integration test"]}`)
 		case "judge-no-steps":
-			fixtureOutput(`{"verdict":"needs_review","summary":"Missing runtime evidence","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"needs_review","summary":"Missing runtime evidence","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		case "blocked":
-			fixtureOutput(`{"verdict":"blocked","summary":"Confirmed regression","blockers":["flow.go:12: confirmed data loss; preserve the record"],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"blocked","summary":"Confirmed regression","blockers":["flow.go:12: confirmed data loss; preserve the record"],"recommendations":[],"suggested_changes":[]}`)
 		default:
-			fixtureOutput(`{"verdict":"approved","summary":"Candidate passed","blockers":[],"recommendations":[],"suggested_changes":[]}`)
+			fixtureOutput(`{"score":8,"verdict":"approved","summary":"Candidate passed","blockers":[],"recommendations":[],"suggested_changes":[]}`)
 		}
 	} else {
 		if len(input.Reviews) != 0 {
@@ -70,18 +70,18 @@ func TestNeedsReviewProcess(t *testing.T) {
 		}
 		switch {
 		case input.Role == "security" && scenario == "invalid-incomplete":
-			fixtureOutput(`{"status":"incomplete","findings":[],"limitations":" "}`)
+			fixtureOutput(`{"score":7,"status":"incomplete","findings":[],"limitations":" "}`)
 		case input.Role == "security" && scenario == "invalid-finding":
-			fixtureOutput(`{"status":"incomplete","findings":[{"class":"invented","location":"flow.go:12","detail":"Observed impact","remediation":"Check contract"}],"limitations":"Missing contract"}`)
+			fixtureOutput(`{"score":7,"status":"incomplete","findings":[{"class":"invented","location":"flow.go:12","detail":"Observed impact","remediation":"Check contract"}],"limitations":"Missing contract"}`)
 		case input.Role == "security" && scenario == "missing-findings":
-			fixtureOutput(`{"status":"incomplete","limitations":"Missing contract"}`)
+			fixtureOutput(`{"score":7,"status":"incomplete","limitations":"Missing contract"}`)
 		case input.Role == "business" && scenario == "mandatory":
-			fixtureOutput(`{"status":"incomplete","findings":[{"class":"requirement_failure","location":"flow.go:12","detail":"Observed impact","remediation":"Implement commitment"}],"limitations":"Missing other context"}`)
+			fixtureOutput(`{"score":7,"status":"incomplete","findings":[{"class":"requirement_failure","location":"flow.go:12","detail":"Observed impact","remediation":"Implement commitment"}],"limitations":"Missing other context"}`)
 		case input.Role == incompleteRole:
 			class := map[string]string{"security": "high", "performance": "medium", "architecture": "optional_improvement", "business": "ambiguity"}[input.Role]
-			fixtureOutput(fmt.Sprintf(`{"status":"incomplete","findings":[{"class":%q,"location":"flow.go:12","detail":"Observed impact","remediation":"Check contract"}],"limitations":"Missing contract"}`, class))
+			fixtureOutput(fmt.Sprintf(`{"score":7,"status":"incomplete","findings":[{"class":%q,"location":"flow.go:12","detail":"Observed impact","remediation":"Check contract"}],"limitations":"Missing contract"}`, class))
 		default:
-			fixtureOutput(`{"status":"complete","findings":[]}`)
+			fixtureOutput(`{"score":7,"status":"complete","findings":[]}`)
 		}
 	}
 	os.Exit(0)

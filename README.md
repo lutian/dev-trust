@@ -93,9 +93,15 @@ findings and limitations; it does not skip the remaining specialists or judge.
 
 Reports are in Brazilian Portuguese by default and use the supplied patch,
 criteria and available evidence. GitHub PR reviews also receive bounded source
-context pinned to the reviewed HEAD. They do not invent tests, test results,
-measurements or reviewer scores. Council does not run tests; passing supplied
-validation is not proof of unreviewed behavior.
+context pinned to the reviewed HEAD. Reviewers trace the new or fixed flows to
+predict evidence-backed failures without requiring a prior incident. They accept
+stated contracts for external projects as assumptions and disclose that the
+external implementation was not verified.
+
+The verdict shows each invoked model and its assessment score out of 10,
+including the judge. Scores are not measurements and do not determine approval.
+Council does not run tests; passing supplied validation is not proof of
+unreviewed behavior.
 
 Reviews run in empty temporary
 workspaces. Claude runs without tools, Codex uses read-only mode with shell

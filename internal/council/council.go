@@ -47,6 +47,8 @@ type Finding struct {
 
 type Review struct {
 	Role        string    `json:"role,omitempty"`
+	Model       string    `json:"model,omitempty"`
+	Score       int       `json:"score"`
 	Status      string    `json:"status"`
 	Findings    []Finding `json:"findings"`
 	Limitations string    `json:"limitations,omitempty"`
@@ -59,6 +61,8 @@ type Report struct {
 	Recommendations  []string `json:"recommendations"`
 	SuggestedChanges []string `json:"suggested_changes"`
 	Reviews          []Review `json:"reviews,omitempty"`
+	JudgeModel       string   `json:"judge_model,omitempty"`
+	JudgeScore       int      `json:"judge_score"`
 }
 
 type request struct {
@@ -128,6 +132,9 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 			(review.Status == "incomplete" && blank(review.Limitations)) {
 			return Report{}, fmt.Errorf("%s: invalid review", role)
 		}
+		if !validScore(review.Score) {
+			return Report{}, fmt.Errorf("%s: invalid score", role)
+		}
 		for _, f := range review.Findings {
 			if !classes[role][f.Class] || blank(f.Location, f.Detail, f.Remediation) {
 				return Report{}, fmt.Errorf("%s: invalid finding", role)
@@ -140,7 +147,8 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 			gaps = append(gaps, fmt.Sprintf("Revisão de %s incompleta: %s", reportLabel(role), review.Limitations))
 			nextSteps = append(nextSteps, fmt.Sprintf("Resolva a limitação da revisão de %s e execute a validação novamente: %s", reportLabel(role), review.Limitations))
 		}
-		reviews = append(reviews, Review{role, review.Status, review.Findings, review.Limitations})
+		reviews = append(reviews, Review{Role: role, Model: runners.model(role), Score: *review.Score, Status: review.Status,
+			Findings: review.Findings, Limitations: review.Limitations})
 	}
 	var report judgeResponse
 	if err := runners.invoke(ctx, request{"dev-trust.council/v1", "judge", instructions("judge", c.Mode), c, reviews}, &report); err != nil {
@@ -157,6 +165,9 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 		(report.Verdict == VerdictNeedsReview && len(report.SuggestedChanges) == 0) {
 		return Report{}, errors.New("judge: inconsistent or incomplete verdict")
 	}
+	if !validScore(report.Score) {
+		return Report{}, errors.New("judge: invalid score")
+	}
 	if len(mandatory) > 0 {
 		if report.Verdict != "blocked" {
 			report.Summary += "\nBloqueado: a revisão de negócio identificou uma falha de requisito."
@@ -172,16 +183,24 @@ func run(ctx context.Context, c Candidate, runners Runners, partial bool) (Repor
 		report.Summary += "\n" + strings.Join(gaps, "\n")
 		report.SuggestedChanges = append(report.SuggestedChanges, nextSteps...)
 	}
-	return Report{report.Verdict, report.Summary, report.Blockers, report.Recommendations, report.SuggestedChanges, reviews}, nil
+	return Report{Verdict: report.Verdict, Summary: report.Summary, Blockers: report.Blockers,
+		Recommendations: report.Recommendations, SuggestedChanges: report.SuggestedChanges, Reviews: reviews,
+		JudgeModel: runners.model("judge"), JudgeScore: *report.Score}, nil
+}
+
+func validScore(score *int) bool {
+	return score != nil && *score >= 0 && *score <= 10
 }
 
 type reviewResponse struct {
+	Score       *int      `json:"score"`
 	Status      string    `json:"status"`
 	Findings    []Finding `json:"findings"`
 	Limitations string    `json:"limitations"`
 }
 
 type judgeResponse struct {
+	Score            *int     `json:"score"`
 	Verdict          string   `json:"verdict"`
 	Summary          string   `json:"summary"`
 	Blockers         []string `json:"blockers"`
