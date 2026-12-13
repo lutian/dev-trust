@@ -157,6 +157,34 @@ func TestRenderCommentKeepsLiteralAliasLocationsDistinct(t *testing.T) {
 	}
 }
 
+func TestRenderCommentKeepsNormalizedLiteralAliasLocationsDistinct(t *testing.T) {
+	for _, tc := range []struct{ name, fullLocation, alias string }{
+		{"assistant", "app/Service/Assistant/file:1", "A/"},
+		{"field", "app/Service/Assistant/field/file:1", "F/"},
+	} {
+		for _, prefix := range []string{" ", "\x1b[31m"} {
+			t.Run(fmt.Sprintf("%s/%q", tc.name, prefix), func(t *testing.T) {
+				report := council.Report{
+					Verdict: "blocked",
+					Reviews: []council.Review{{Role: "security", Status: "complete", Findings: []council.Finding{
+						{Class: "high", Location: tc.fullLocation, Detail: "first evidence", Remediation: "first fix"},
+						{Class: "high", Location: prefix + tc.alias + "file:1", Detail: "second evidence", Remediation: "second fix"},
+					}}},
+				}
+				comment := council.RenderComment(report)
+				full := fmt.Sprintf("**#1 · Gravidade alta · Local:** %s", tc.fullLocation)
+				literal := fmt.Sprintf("**#2 · Gravidade alta · Local:** %sfile:1", tc.alias)
+				if !strings.Contains(comment, full) || !strings.Contains(comment, literal) {
+					t.Fatalf("normalized distinct locations were lost: full=%q literal=%q\n%s", full, literal, comment)
+				}
+				if strings.Contains(comment, tc.alias+" = ") {
+					t.Fatalf("normalized literal location must disable alias %q\n%s", tc.alias, comment)
+				}
+			})
+		}
+	}
+}
+
 func TestRenderCommentS6(t *testing.T) {
 	const sentinel = "FIMDOSACHADOSçã"
 	report := council.Report{

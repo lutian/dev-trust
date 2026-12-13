@@ -81,8 +81,10 @@ func renderReport(report Report, compactComment bool) string {
 				_, alias := compactCommentLocation(location)
 				hasAssistantPath = hasAssistantPath || alias == "A"
 				hasFieldPath = hasFieldPath || alias == "F"
-				hasLiteralAssistantAlias = hasLiteralAssistantAlias || strings.HasPrefix(location, assistantLocationAlias)
-				hasLiteralFieldAlias = hasLiteralFieldAlias || strings.HasPrefix(location, fieldAssistantLocationAlias)
+				// Collision checks must use the same normalization as emitted text.
+				displayedLocation := reportText(location)
+				hasLiteralAssistantAlias = hasLiteralAssistantAlias || strings.Contains(displayedLocation, assistantLocationAlias)
+				hasLiteralFieldAlias = hasLiteralFieldAlias || strings.Contains(displayedLocation, fieldAssistantLocationAlias)
 			}
 		}
 		usesAssistantAlias = hasAssistantPath && !hasLiteralAssistantAlias
